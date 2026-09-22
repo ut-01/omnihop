@@ -43,13 +43,13 @@ function readCsvRows(csvPath) {
 }
 
 test('output.mode: append accumulates rows in output.records.jsonl and keeps output.csv deduped', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-output-append-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-output-append-'));
   const siteId = 'append-mode-site';
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
   fs.writeFileSync(path.join(siteDir, 'flow.json'), JSON.stringify(extractFlow(siteId), null, 2));
 
-  // Per-site flow.config, not a repo-wide replayright.config.json - keeps this test
+  // Per-site flow.config, not a repo-wide omnihop.config.json - keeps this test
   // independent of cwd/config-file discovery, same reasoning test/exit-codes.test.js
   // documents for hand-building flow.json directly. output.path is pinned to an
   // absolute path under siteDir - by default it resolves against cwd (rootDir),
@@ -76,7 +76,7 @@ test('output.mode: append accumulates rows in output.records.jsonl and keeps out
 });
 
 test('output.mode: overwrite (the default) is unaffected - output.csv reflects only the latest run', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-output-overwrite-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-output-overwrite-'));
   const siteId = 'overwrite-mode-site';
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });

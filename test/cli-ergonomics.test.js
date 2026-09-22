@@ -9,7 +9,7 @@ const { loadConfig, defaults } = require('../src/config');
 const { execSync } = require('child_process');
 
 test('init scaffolds a config file that can be round-tripped through the loader', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-'));
   const originalCwd = process.cwd();
 
   try {
@@ -22,8 +22,8 @@ test('init scaffolds a config file that can be round-tripped through the loader'
     });
 
     // Verify the config file was created
-    const configPath = path.join(tmpDir, 'replayright.config.json');
-    assert(fs.existsSync(configPath), 'replayright.config.json should exist after init');
+    const configPath = path.join(tmpDir, 'omnihop.config.json');
+    assert(fs.existsSync(configPath), 'omnihop.config.json should exist after init');
 
     // Verify it can be parsed as JSON
     const configText = fs.readFileSync(configPath, 'utf8');
@@ -44,7 +44,7 @@ test('init scaffolds a config file that can be round-tripped through the loader'
 });
 
 test('init refuses to overwrite an existing config file', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-'));
   const originalCwd = process.cwd();
 
   try {
@@ -52,7 +52,7 @@ test('init refuses to overwrite an existing config file', async () => {
 
     // Create a config file
     fs.writeFileSync(
-      path.join(tmpDir, 'replayright.config.json'),
+      path.join(tmpDir, 'omnihop.config.json'),
       JSON.stringify({ sitesDir: './custom-sites' }, null, 2)
     );
 
@@ -71,7 +71,7 @@ test('init refuses to overwrite an existing config file', async () => {
     assert(errorThrown, 'init should throw an error when config already exists');
 
     // Verify the config file was not modified
-    const configText = fs.readFileSync(path.join(tmpDir, 'replayright.config.json'), 'utf8');
+    const configText = fs.readFileSync(path.join(tmpDir, 'omnihop.config.json'), 'utf8');
     const parsed = JSON.parse(configText);
     assert.strictEqual(parsed.sitesDir, './custom-sites', 'existing config should not be modified');
   } finally {
@@ -81,14 +81,14 @@ test('init refuses to overwrite an existing config file', async () => {
 });
 
 test('init --force overwrites an existing config file instead of refusing to run', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-'));
   const originalCwd = process.cwd();
 
   try {
     process.chdir(tmpDir);
 
     fs.writeFileSync(
-      path.join(tmpDir, 'replayright.config.json'),
+      path.join(tmpDir, 'omnihop.config.json'),
       JSON.stringify({ sitesDir: './custom-sites' }, null, 2)
     );
 
@@ -97,12 +97,12 @@ test('init --force overwrites an existing config file instead of refusing to run
       cwd: tmpDir,
     });
 
-    const configText = fs.readFileSync(path.join(tmpDir, 'replayright.config.json'), 'utf8');
+    const configText = fs.readFileSync(path.join(tmpDir, 'omnihop.config.json'), 'utf8');
     const parsed = JSON.parse(configText);
     const def = defaults();
     assert.strictEqual(parsed.sitesDir, def.sitesDir, '--force should overwrite the existing config with fresh defaults');
 
-    const examplePath = path.join(tmpDir, 'replayright.config.example.jsonc');
+    const examplePath = path.join(tmpDir, 'omnihop.config.example.jsonc');
     assert(fs.existsSync(examplePath), '--force should still (re)write the example config too');
   } finally {
     process.chdir(originalCwd);
@@ -111,7 +111,7 @@ test('init --force overwrites an existing config file instead of refusing to run
 });
 
 test('--sites-dir flag changes where sites are looked up', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-'));
   const originalCwd = process.cwd();
   const baseSitesDir = path.join(tmpDir, 'alternate-sites');
   const testSiteId = 'test-site-locations';
@@ -134,7 +134,7 @@ test('--sites-dir flag changes where sites are looked up', async () => {
 
     // Create a config that points to the alternate sites dir
     fs.writeFileSync(
-      path.join(tmpDir, 'replayright.config.json'),
+      path.join(tmpDir, 'omnihop.config.json'),
       JSON.stringify({ sitesDir: baseSitesDir }, null, 2)
     );
 
@@ -178,7 +178,7 @@ test('recordSite() honors an explicit sitesDir, not just verify/play/list', asyn
   const { recordSite } = require('../src/record');
   const { pathToFileURL } = require('node:url');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-sitesdir-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-sitesdir-'));
   const altSitesDir = path.join(tmpDir, 'my-sites');
   const siteId = 'sitesdir-roundtrip-check';
   const repoSitesDir = path.join(__dirname, '..', 'sites');
@@ -210,7 +210,7 @@ test('recordSite() honors an explicit sitesDir, not just verify/play/list', asyn
 });
 
 test('init creates example config file with comments', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-test-'));
   const originalCwd = process.cwd();
 
   try {
@@ -223,8 +223,8 @@ test('init creates example config file with comments', async () => {
     });
 
     // Verify the example file was created
-    const examplePath = path.join(tmpDir, 'replayright.config.example.jsonc');
-    assert(fs.existsSync(examplePath), 'replayright.config.example.jsonc should exist after init');
+    const examplePath = path.join(tmpDir, 'omnihop.config.example.jsonc');
+    assert(fs.existsSync(examplePath), 'omnihop.config.example.jsonc should exist after init');
 
     const exampleText = fs.readFileSync(examplePath, 'utf8');
     assert(exampleText.includes('//'), 'example file should contain comments');

@@ -55,7 +55,7 @@ test.after(() => {
 });
 
 test('record() produces a flow via the drive seam, written under a temp sitesDir', async () => {
-  sitesDir = tmpDir('replayright-index-api-sites-');
+  sitesDir = tmpDir('omnihop-index-api-sites-');
 
   const result = await record({
     siteId: SITE_ID,
@@ -63,7 +63,7 @@ test('record() produces a flow via the drive seam, written under a temp sitesDir
     sitesDir,
     headless: true,
     viewport: { width: 1280, height: 900 },
-    userDataDir: tmpDir('replayright-index-api-profile-'),
+    userDataDir: tmpDir('omnihop-index-api-profile-'),
     drive: driveRecording,
   });
 
@@ -130,7 +130,7 @@ test('play() exits with EXIT_CODE.ASSERT_FAILED and fires onAssert, not just exi
   // library caller saw exitCode: 0 (and ok: true) on a run where an assert step
   // actually failed. Self-contained flow.json, independent of the record()/play() flow
   // above - this only needs a failing assert.
-  const assertSitesDir = tmpDir('replayright-index-api-assert-');
+  const assertSitesDir = tmpDir('omnihop-index-api-assert-');
   const siteId = '_test_index_api_assert_failed';
   const siteDir = path.join(assertSitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
@@ -176,7 +176,7 @@ test('list() returns an array reflecting what is actually in the sites directory
 });
 
 test('list() returns an empty array for a sitesDir with nothing recorded', async () => {
-  const emptyDir = tmpDir('replayright-index-api-empty-');
+  const emptyDir = tmpDir('omnihop-index-api-empty-');
   try {
     const sites = await list({ sitesDir: emptyDir });
     assert.deepStrictEqual(sites, []);

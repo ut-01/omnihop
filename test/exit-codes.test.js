@@ -29,7 +29,7 @@ const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const fixture = (...p) => pathToFileURL(path.join(__dirname, 'fixtures', ...p)).href;
 
 test('play exits with EXIT_CODE.SELECTOR_UNRESOLVED (11), not a generic 1, when a step cannot resolve', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-exitcode-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-exitcode-'));
   const siteId = 'exit-code-unresolved';
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
@@ -75,7 +75,7 @@ test('play exits with EXIT_CODE.SELECTOR_UNRESOLVED (11), not a generic 1, when 
 });
 
 test('play exits with EXIT_CODE.ASSERT_FAILED (14), not SELECTOR_UNRESOLVED, when an assert step fails', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-exitcode-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-exitcode-'));
   const siteId = 'exit-code-assert-failed';
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
@@ -121,7 +121,7 @@ test('play exits with EXIT_CODE.ASSERT_FAILED (14), not SELECTOR_UNRESOLVED, whe
 });
 
 test('play exits with EXIT_CODE.ZERO_ACTIONS (12) when the flow completes but performs no actions', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-exitcode-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-exitcode-'));
   const siteId = 'exit-code-zero-actions';
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });

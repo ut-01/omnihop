@@ -1,12 +1,12 @@
 {
-  "name": "replayright",
+  "name": "omnihop",
   "author": "Utkarsh Dhiman",
   "version": "0.1.0",
   "private": true,
   "description": "Record a browser flow once, mark its loops, replay it every day",
   "main": "index.js",
   "bin": {
-    "replayright": "src/cli.js"
+    "omnihop": "src/cli.js"
   },
   "scripts": {
     "record": "node src/cli.js record",

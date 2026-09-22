@@ -20,7 +20,7 @@ const { runFlow } = require('../src/interpret');
 const fixture = (...p) => pathToFileURL(path.join(__dirname, 'fixtures', ...p)).href;
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-config-integration-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-config-integration-'));
 }
 
 let browser;
@@ -114,7 +114,7 @@ const loadMoreFlow = {
   ],
 };
 
-test('repeat.maxTimes from a replayright.config.json file caps a repeat block below '
+test('repeat.maxTimes from a omnihop.config.json file caps a repeat block below '
   + 'what its own untilGone control would otherwise allow', async () => {
   await withPage(async (page) => {
     const dir = tmpDir();
@@ -122,7 +122,7 @@ test('repeat.maxTimes from a replayright.config.json file caps a repeat block be
     // and this flow's own `times: 5` never consults defaultTimes anyway (it only backs
     // a repeat block that names no `times` of its own).
     fs.writeFileSync(
-      path.join(dir, 'replayright.config.json'),
+      path.join(dir, 'omnihop.config.json'),
       JSON.stringify({ repeat: { maxTimes: 2, defaultTimes: 2 } })
     );
     const config = loadConfig({ cwd: dir, env: {} });

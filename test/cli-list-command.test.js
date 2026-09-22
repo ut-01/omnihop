@@ -32,7 +32,7 @@ function writeRunRecord(siteDir, startedAtIso, record) {
 }
 
 test('list shows tags and "never run" for a freshly-recorded site with no runs/ yet', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-list-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-list-cmd-'));
   try {
     writeFlow(sitesDir, 'fresh-site', { tags: ['daily', 'jobs'] });
     const output = execSync(`node ${JSON.stringify(CLI)} list --sites-dir=${JSON.stringify(sitesDir)}`, { encoding: 'utf8' });
@@ -45,7 +45,7 @@ test('list shows tags and "never run" for a freshly-recorded site with no runs/ 
 });
 
 test('list shows the most recent run\'s outcome and a "-" for an untagged site', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-list-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-list-cmd-'));
   try {
     const siteDir = writeFlow(sitesDir, 'run-history-site');
     writeRunRecord(siteDir, '2026-01-01T00:00:00.000Z', { exitCode: 0, drift: { status: 'OK' } });
@@ -61,7 +61,7 @@ test('list shows the most recent run\'s outcome and a "-" for an untagged site',
 });
 
 test('list --porcelain reproduces the original plain tab-separated format', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-list-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-list-cmd-'));
   try {
     writeFlow(sitesDir, 'porcelain-site', { tags: ['daily'], verified: true });
     const output = execSync(`node ${JSON.stringify(CLI)} list --sites-dir=${JSON.stringify(sitesDir)} --porcelain`, { encoding: 'utf8' });

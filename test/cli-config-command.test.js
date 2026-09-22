@@ -20,11 +20,11 @@ function extractJsonBlock(output) {
   return JSON.parse(output.slice(0, end));
 }
 
-test('config prints the resolved config, reflecting a replayright.config.json override', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-config-cmd-'));
+test('config prints the resolved config, reflecting a omnihop.config.json override', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-config-cmd-'));
   try {
     fs.writeFileSync(
-      path.join(tmpDir, 'replayright.config.json'),
+      path.join(tmpDir, 'omnihop.config.json'),
       JSON.stringify({ timeouts: { settleMs: 9999 } }, null, 2)
     );
     const output = execSync(`node ${JSON.stringify(CLI)} config --id=no-such-site`, {
@@ -40,7 +40,7 @@ test('config prints the resolved config, reflecting a replayright.config.json ov
 });
 
 test('config reflects flow.config and a CLI flag, at the documented precedence', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-config-cmd-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-config-cmd-'));
   const siteId = 'config-cmd-site';
   const siteDir = path.join(tmpDir, 'sites', siteId);
   try {
@@ -81,7 +81,7 @@ test('config reflects flow.config and a CLI flag, at the documented precedence',
 });
 
 test('config works for a site with no flow.json yet, warning instead of failing', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-config-cmd-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-config-cmd-'));
   try {
     const output = execSync(`node ${JSON.stringify(CLI)} config --id=never-recorded`, {
       cwd: tmpDir,

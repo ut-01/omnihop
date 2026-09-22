@@ -6,7 +6,7 @@
 //
 //   1. defaults          - this file's DEFAULTS, which import their numbers (and the
 //                          comments explaining those numbers) from constants.js
-//   2. replayright.config.json   - found in cwd, or the nearest ancestor directory
+//   2. omnihop.config.json   - found in cwd, or the nearest ancestor directory
 //   3. environment       - REPLAYRIGHT_* variables (see "ENV VARS" below)
 //   4. flow.config       - the optional `config` object inside a site's flow.json
 //   5. CLI flags         - passed in already-parsed by the caller
@@ -82,7 +82,7 @@ const {
   HEADLESS_PROBE_TIMEOUT_MS,
 } = require('./constants');
 
-const CONFIG_FILENAME = 'replayright.config.json';
+const CONFIG_FILENAME = 'omnihop.config.json';
 const ENV_PREFIX = 'REPLAYRIGHT_';
 const ENV_CONFIG_PATH = 'REPLAYRIGHT_CONFIG_PATH';
 
@@ -326,7 +326,7 @@ for (const dottedPath of Object.keys(TYPES)) {
 // - anything else is an unknown key
 //
 // Unknown keys THROW for file / flow / CLI layers: those are authored specifically for
-// replayright, so `settleMS` instead of `settleMs` is unambiguously a bug and silently
+// omnihop, so `settleMS` instead of `settleMs` is unambiguously a bug and silently
 // doing nothing is the worst possible response. (The environment is a shared namespace
 // and is handled differently - see readEnvLayer.)
 function mergeLayer(target, patch, source, prefix = '') {
@@ -369,11 +369,11 @@ function describe(value) {
 }
 
 // ---------------------------------------------------------------------------------
-// layer 2: replayright.config.json
+// layer 2: omnihop.config.json
 // ---------------------------------------------------------------------------------
 
 // Search behaviour: start at `cwd` and walk UP one directory at a time, stopping at the
-// first `replayright.config.json` found or at the filesystem root. This is the same rule
+// first `omnihop.config.json` found or at the filesystem root. This is the same rule
 // every JS tool uses (eslint, prettier, tsconfig) and it exists so that running
 // `npm run play` from inside a subdirectory of the project still finds the project's
 // config. `REPLAYRIGHT_CONFIG_PATH` (or loadConfig's `configPath`) skips the search.
@@ -407,7 +407,7 @@ function readConfigFile(filePath) {
   } catch (err) {
     throw new Error(
       `${filePath} is not valid JSON: ${err.message}. `
-      + `It must contain a single JSON object of replayright settings, e.g. `
+      + `It must contain a single JSON object of omnihop settings, e.g. `
       + `{ "timeouts": { "settleMs": 20000 } }. Note JSON allows no comments and no trailing commas.`
     );
   }
@@ -645,7 +645,7 @@ function configFromCliArgs(args = {}) {
  * @param {string}  [options.configPath]         an explicit config file; skips the search.
  *                                               Also settable via REPLAYRIGHT_CONFIG_PATH.
  * @param {boolean} [options.searchUp=true]      walk up parent directories looking for
- *                                               replayright.config.json (see findConfigFile).
+ *                                               omnihop.config.json (see findConfigFile).
  * @param {object}  [options.env=process.env]    the environment to read REPLAYRIGHT_* from.
  * @param {object}  [options.flow]               a parsed flow.json; its `config` key is the
  *                                               flow layer (see the flow.config convention).
@@ -678,7 +678,7 @@ function loadConfig({
   const layers = ['defaults'];
   const warnings = [];
 
-  // Layer 2 - replayright.config.json.
+  // Layer 2 - omnihop.config.json.
   const explicitPath = configPath || (env && env[ENV_CONFIG_PATH]) || null;
   let foundPath = null;
   if (explicitPath) {
@@ -786,7 +786,7 @@ module.exports = {
   CONFIG_FILENAME,
   ENV_PREFIX,
   ENV_CONFIG_PATH,
-  // Exported for tests and for a future `replayright config --explain`: the flat leaf
+  // Exported for tests and for a future `omnihop config --explain`: the flat leaf
   // table is the readable index of everything that can be set, anywhere.
   TYPES,
 };

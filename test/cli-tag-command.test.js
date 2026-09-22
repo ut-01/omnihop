@@ -33,7 +33,7 @@ function readTags(dir) {
 }
 
 test('tag --add adds a tag to an untagged flow', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-tag-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-tag-cmd-'));
   const siteId = 'untagged-site';
   try {
     const dir = makeSite(sitesDir, siteId, undefined);
@@ -45,7 +45,7 @@ test('tag --add adds a tag to an untagged flow', () => {
 });
 
 test('tag --add does not duplicate an already-present tag', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-tag-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-tag-cmd-'));
   const siteId = 'already-tagged-site';
   try {
     const dir = makeSite(sitesDir, siteId, ['daily']);
@@ -57,7 +57,7 @@ test('tag --add does not duplicate an already-present tag', () => {
 });
 
 test('tag --remove removes a present tag and no-ops on an absent one', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-tag-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-tag-cmd-'));
   const siteId = 'remove-tag-site';
   try {
     const dir = makeSite(sitesDir, siteId, ['daily', 'jobs']);
@@ -72,7 +72,7 @@ test('tag --remove removes a present tag and no-ops on an absent one', () => {
 });
 
 test('add and remove in the same call both apply', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-tag-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-tag-cmd-'));
   const siteId = 'add-and-remove-site';
   try {
     const dir = makeSite(sitesDir, siteId, ['jobs']);
@@ -84,7 +84,7 @@ test('add and remove in the same call both apply', () => {
 });
 
 test('a tag added via the CLI is picked up by run --all --tag=<name>', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-tag-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-tag-cmd-'));
   const siteId = 'run-all-tag-site';
   try {
     makeSite(sitesDir, siteId, undefined);

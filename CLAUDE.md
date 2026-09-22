@@ -15,15 +15,15 @@ Plain CommonJS Node, zero dev tooling. The only dependency is `playwright`.
 
 ```
 npm install                                    # no node_modules checked in; also needs `npx playwright install chromium`
-replayright record --id=<id> --url="<url>"     # headed; writes sites/<id>/, then self-verifies
-replayright verify --id=<id>                   # replay headed + per-step report; does NOT touch fingerprint.json
-replayright play   --id=<id>                   # headless; what a schedule runs; updates the drift fingerprint
-replayright emit   --id=<id>                   # regenerate the read-only flow.js view
-replayright list                               # recorded sites, tags, last-run status; --porcelain for the old plain format
-replayright validate --id=<id>                 # static flow.json shape check - no browser, no network
-replayright tag --id=<id> --add=<name>         # add/remove a name from flow.json's tags array (--remove=<name> too)
-replayright init [--force]                     # scaffold replayright.config.json (+ a commented .jsonc reference)
-replayright config --id=<id>                   # print the fully-resolved config for <id>, with which layers set what
+omnihop record --id=<id> --url="<url>"     # headed; writes sites/<id>/, then self-verifies
+omnihop verify --id=<id>                   # replay headed + per-step report; does NOT touch fingerprint.json
+omnihop play   --id=<id>                   # headless; what a schedule runs; updates the drift fingerprint
+omnihop emit   --id=<id>                   # regenerate the read-only flow.js view
+omnihop list                               # recorded sites, tags, last-run status; --porcelain for the old plain format
+omnihop validate --id=<id>                 # static flow.json shape check - no browser, no network
+omnihop tag --id=<id> --add=<name>         # add/remove a name from flow.json's tags array (--remove=<name> too)
+omnihop init [--force]                     # scaffold omnihop.config.json (+ a commented .jsonc reference)
+omnihop config --id=<id>                   # print the fully-resolved config for <id>, with which layers set what
 
 # not installed (npm link / global install) yet? record/verify/play/emit/list/run have
 # npm script aliases too (package.json's "scripts"); init/config/tag/validate don't, so
@@ -37,7 +37,7 @@ play), `--times <n>` overrides *every* `repeat` block's iteration count — the 
 smoke-test a flow without editing `flow.json`. `--times` also seeds `config.repeat.defaultTimes`
 (so a block with no `times` of its own agrees with the flag too), which means a value above
 `config.repeat.maxTimes` (default 50) is rejected at config-load time with a "raise
-repeat.maxTimes" error, before the run even starts — raise the cap via `replayright.config.json`
+repeat.maxTimes" error, before the run even starts — raise the cap via `omnihop.config.json`
 or `--times` stays capped at 50 regardless of what's passed.
 
 There **is** a test suite now (`npm test`, `node --test`; no linter, no build).
@@ -242,7 +242,7 @@ only and is skipped by `list`. Recording profiles are persisted in
 ## Gotchas
 
 - **Naming is load-bearing in one place, and nowhere else.** The package, README, and CLI
-  usage text all consistently say `replayright` now — but
+  usage text all consistently say `omnihop` now — but
   `MARKER_PREFIX = 'playright:'` in [src/constants.js](src/constants.js) is baked into
   every recorded marker selector and into `sites/*/last-recording.actions.json`. This one
   spelling must NOT change; changing it invalidates existing recordings.

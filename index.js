@@ -1,5 +1,5 @@
-// index.js - the programmatic API. `require('replayright')` gets record/verify/play/list/
-// loadFlow as plain async functions that return data, so replayright can be embedded in
+// index.js - the programmatic API. `require('omnihop')` gets record/verify/play/list/
+// loadFlow as plain async functions that return data, so omnihop can be embedded in
 // another Node program instead of only driven from argv.
 //
 // This is NOT a thinner cli.js. src/cli.js owns argv parsing, --help text, process.exit
@@ -114,10 +114,10 @@ function runFlowOptionsFrom(config) {
 // extension-sniffed).
 //
 // No `baseDir` override - see cli.js's own writeConfiguredOutput for why: without this,
-// a relative output.path resolved against REPO_ROOT (replayright's own install
+// a relative output.path resolved against REPO_ROOT (omnihop's own install
 // directory) instead of config.__meta.rootDir, so a consumer using this as a library
 // from another project got its site's flow.json/fingerprint.json correctly under the
-// resolved sitesDir but its output.csv written into node_modules/replayright/sites/...
+// resolved sitesDir but its output.csv written into node_modules/omnihop/sites/...
 // Kept in sync by hand with cli.js's identical helper - see this file's header
 // comment. `siteDir` is where output.mode: 'append' keeps sites/<id>/output.records.jsonl,
 // the durable source of truth, deliberately independent of wherever output.path points.

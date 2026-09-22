@@ -87,7 +87,7 @@ function runCli(args, opts = {}) {
 }
 
 function tmpSitesDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-batch-run-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-batch-run-'));
 }
 
 test('run --all: a mixed batch aggregates a non-zero exit when at least one site fails', async () => {

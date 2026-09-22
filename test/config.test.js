@@ -7,7 +7,7 @@
 //
 // `searchUp: false` is used wherever a test means "there is no config file": config.js
 // walks UP from cwd by default, and a temp dir under /tmp could in principle sit below
-// someone's stray replayright.config.json.
+// someone's stray omnihop.config.json.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -34,7 +34,7 @@ const {
 } = require('../src/constants');
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-config-test-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-config-test-'));
 }
 
 function writeConfig(dir, object) {
@@ -101,10 +101,10 @@ test('__meta is present but non-enumerable, so the config still deep-equals a pl
 });
 
 // ---------------------------------------------------------------------------------
-// layer 2: replayright.config.json
+// layer 2: omnihop.config.json
 // ---------------------------------------------------------------------------------
 
-test('a missing replayright.config.json is not an error - defaults still load', () => {
+test('a missing omnihop.config.json is not an error - defaults still load', () => {
   const dir = tmpDir();
   assert.ok(!fs.existsSync(path.join(dir, CONFIG_FILENAME)));
   const config = loadConfig({ cwd: dir, env: {}, searchUp: false });
@@ -153,7 +153,7 @@ test('the nearest config file wins over one further up', () => {
   assert.strictEqual(config.display.screen, '640x480x24');
 });
 
-test('a malformed replayright.config.json throws a clear, actionable error', () => {
+test('a malformed omnihop.config.json throws a clear, actionable error', () => {
   const dir = tmpDir();
   // Trailing comma - the single most common way a hand-edited JSON config breaks.
   writeConfig(dir, '{ "timeouts": { "settleMs": 20000, } }');

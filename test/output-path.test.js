@@ -1,12 +1,12 @@
 // output-path.test.js - regression test for a bug found during review: writeConfiguredOutput()
 // in both cli.js and index.js hardcoded { baseDir: REPO_ROOT } when calling
 // resolveOutputPath(), so a relative output.path (the default is "sites/{id}/output.csv")
-// always resolved against replayright's OWN install directory instead of
-// config.__meta.rootDir (cwd, or a discovered replayright.config.json's directory) - the
+// always resolved against omnihop's OWN install directory instead of
+// config.__meta.rootDir (cwd, or a discovered omnihop.config.json's directory) - the
 // same rootDir resolveSitesDir() already used correctly. The bug only shows up when the
-// command is invoked from somewhere OTHER than replayright's own repo root - e.g. `npx
-// replayright play` run from a project that depends on it, which is cwd = that project,
-// not cwd = node_modules/replayright. So the regression test below deliberately runs the
+// command is invoked from somewhere OTHER than omnihop's own repo root - e.g. `npx
+// omnihop play` run from a project that depends on it, which is cwd = that project,
+// not cwd = node_modules/omnihop. So the regression test below deliberately runs the
 // CLI (and, for the index.js path, changes process.cwd()) from a temp "pretend calling
 // project" directory rather than relying on the test runner's own cwd - reusing the
 // REPO_ROOT the test runner happens to start from would make the bug invisible even with
@@ -42,11 +42,11 @@ function extractFlow(siteId) {
   };
 }
 
-test('verify, invoked from another project\'s directory, writes output.csv relative to THAT directory - not replayright\'s own install dir', async () => {
-  // Stands in for "some other project that depends on replayright" - has its own
+test('verify, invoked from another project\'s directory, writes output.csv relative to THAT directory - not omnihop\'s own install dir', async () => {
+  // Stands in for "some other project that depends on omnihop" - has its own
   // sites/<id>/flow.json, and the CLI is invoked with cwd set to here, the same way
-  // `npx replayright` would be invoked from a consuming project's own directory.
-  const callingProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-calling-project-'));
+  // `npx omnihop` would be invoked from a consuming project's own directory.
+  const callingProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-calling-project-'));
   const siteId = 'output-path-regression';
   const siteDir = path.join(callingProjectDir, 'sites', siteId);
   fs.mkdirSync(siteDir, { recursive: true });
@@ -68,12 +68,12 @@ test('verify, invoked from another project\'s directory, writes output.csv relat
     const csv = fs.readFileSync(expectedOutPath, 'utf8');
     assert.match(csv, /Title/);
 
-    // The bug this guards against: output.csv landing under replayright's OWN sites/
+    // The bug this guards against: output.csv landing under omnihop's OWN sites/
     // directory instead, because output.path resolution ignored where the command was
     // actually invoked from.
     assert.ok(
       !fs.existsSync(path.join(repoRootLeftover, 'output.csv')),
-      "output.csv should not have been written under replayright's own sites/ directory"
+      "output.csv should not have been written under omnihop's own sites/ directory"
     );
   } finally {
     fs.rmSync(callingProjectDir, { recursive: true, force: true });
@@ -82,7 +82,7 @@ test('verify, invoked from another project\'s directory, writes output.csv relat
 });
 
 test("index.js's verify(), called with process.cwd() set to another project's directory, writes output.csv there too", async () => {
-  const callingProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-calling-project-'));
+  const callingProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-calling-project-'));
   const siteId = 'output-path-regression-lib';
   const siteDir = path.join(callingProjectDir, 'sites', siteId);
   fs.mkdirSync(siteDir, { recursive: true });

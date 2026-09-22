@@ -121,7 +121,7 @@ you get a per-step report.
 ## Recording profile
 
 Every recording launches Chromium against a persistent profile dir, controlled by
-`replayright.config.json`'s `profile` block (see `src/config.js`):
+`omnihop.config.json`'s `profile` block (see `src/config.js`):
 
 | Key | Default | Effect |
 |---|---|---|
@@ -158,7 +158,7 @@ every matching site, and the process exits non-zero only if at least one of them
   "tags": ["daily", "jobs"] }
 ```
 
-Add or remove a tag with `replayright tag --id=<id> --add=<name>` / `--remove=<name>`
+Add or remove a tag with `omnihop tag --id=<id> --add=<name>` / `--remove=<name>`
 (both may be given in one call), or edit the array by hand - it is still plain
 hand-editable JSON, same as `flow.config` (see below). No `--tag` means "run every
 recorded site", tagged or not.
@@ -247,7 +247,7 @@ Unlike `extract`, a failed `assert` **always** fails the run - see "Assertions" 
 
 Since `flow.json` is meant to be hand-edited (selector reordering, adding a `tags`
 array, swapping in a `{{env:...}}` secret placeholder), a typo or a moved brace is
-easy to introduce. `replayright validate --id=<id>` does a pure structural check of
+easy to introduce. `omnihop validate --id=<id>` does a pure structural check of
 the shape above - unknown step kind, an `extract` outside any `foreach`, an empty
 selector array, a `repeat`/`foreach` with nothing in its body - with **no browser
 and no network call**, so it's a fast sanity check to run right after an edit,
@@ -270,21 +270,21 @@ produce the identical step shape. A `count` check is intentionally limited to a 
 selector rather than a ranked/fallback list, because "0 matches" is often the whole point
 of the check (e.g. asserting a banner is gone) - `candidates.resolve()`'s fallback logic
 treats a zero-match candidate as something to fall back past, which would be wrong here.
-`replayright validate` checks an `assert` step's shape the same way it checks the other
+`omnihop validate` checks an `assert` step's shape the same way it checks the other
 four kinds.
 
 Every `assert` outcome (pass or fail) is reported through two channels, so "run custom
 code when an assert completes" never means embedding a sandboxed `eval` in the
 interpreter itself:
 
-- **In-process** (using `replayright` as an npm dependency): `runFlow()`/`play()`/
+- **In-process** (using `omnihop` as an npm dependency): `runFlow()`/`play()`/
   `verify()` all accept an `onAssert(result)` option
   (`{ path, passed, checkType, scope, message }`), called synchronously at the moment
   each assert resolves - a caller's own code runs directly, no indirection needed.
 - **Out-of-process** (a CLI wrapper, a CI step, an n8n workflow): run with `--log=json`
   and read the `assert-passed` / `assert-failed` NDJSON lines `src/log.js` already emits
   for every other step kind - the "custom code" then lives in whatever is consuming that
-  stream (an n8n Code node reacting to a parsed line), not inside replayright.
+  stream (an n8n Code node reacting to a parsed line), not inside omnihop.
 
 `onAssert` fires **before** a failing assert's error is thrown, so it still reports the
 result even for a bare page-scoped `assert` with no enclosing `repeat`/`foreach` - a
@@ -325,7 +325,7 @@ at least one field was tagged anywhere in the flow.
 
 By default (`output.mode: "overwrite"`, unchanged from before) `output.csv`/`.json` is
 replaced wholesale by each run's rows — a scheduled daily run only ever shows what the
-*most recent* run scraped. Set `output.mode: "append"` in `replayright.config.json` (or a
+*most recent* run scraped. Set `output.mode: "append"` in `omnihop.config.json` (or a
 site's own `flow.config`) to accumulate instead: every run's rows are appended to
 `sites/<id>/output.records.jsonl` (the durable source of truth, independent of wherever
 `--out`/`output.path` points), and `output.csv`/`.json` is rewritten as the full

@@ -31,7 +31,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const COMMANDS = ['record', 'play', 'verify', 'emit', 'list', 'init', 'run', 'config', 'tag', 'validate'];
 
 function usage() {
-  console.log(`replayright - record a web flow once, replay it every day.
+  console.log(`omnihop - record a web flow once, replay it every day.
 
 Usage: node src/cli.js <command> [options]
 
@@ -46,11 +46,11 @@ Usage: node src/cli.js <command> [options]
   emit   --id <id>               Write a readable .js view of the flow (debug only).
   validate --id <id>             Static structural check of flow.json's steps - no
                                  browser, no network. Fast sanity check after a hand edit.
-  init                           Scaffold a replayright.config.json in the current
+  init                           Scaffold a omnihop.config.json in the current
                                  directory with all defaults and explanations. Use
                                  --force to overwrite one that already exists.
   config --id <id>               Print the fully-resolved effective config for <id> -
-                                 defaults merged with replayright.config.json, env vars,
+                                 defaults merged with omnihop.config.json, env vars,
                                  flow.json's own "config", and any CLI flags given here -
                                  plus which layers actually contributed a value. Useful
                                  for debugging "why isn't my config change taking effect".
@@ -84,12 +84,12 @@ Options:
                                  so cookie banners and logins survive between sessions.
   --times <n>                    Override every repeat block's iteration count. Capped by
                                  config.repeat.maxTimes (default 50) - raise it in
-                                 replayright.config.json if you really mean more.
+                                 omnihop.config.json if you really mean more.
   --out <path>                   play/verify only. Where to write extracted rows (CSV or
                                  JSON by extension). Default sites/<id>/output.csv.
                                  Written only if the flow tags at least one field.
   --sites-dir <path>             Where per-site recordings live. Default ./sites.
-  --force                        init only. Overwrite an existing replayright.config.json
+  --force                        init only. Overwrite an existing omnihop.config.json
                                  instead of refusing to run.
   --all                          run only. Required - batch-plays every recorded site
                                  (subject to --tag). Reserved so a future "run --id=<id>"
@@ -218,7 +218,7 @@ function sitePaths(siteId, sitesDir) {
 // No `baseDir` override here - deliberately, matching resolveSitesDir's own call below,
 // which also passes none. Without this, a relative output.path always resolved against
 // REPO_ROOT (this package's own install directory) instead of config.__meta.rootDir (the
-// directory a discovered replayright.config.json lives in, or cwd) - the same bug
+// directory a discovered omnihop.config.json lives in, or cwd) - the same bug
 // resolveSitesDir was already immune to. A --sites-dir pointed outside the repo, or this
 // package used as a library from another project, silently wrote output.csv under
 // REPO_ROOT/sites/<id>/ while flow.json/fingerprint.json/failures/ all correctly landed
@@ -642,7 +642,7 @@ function enumerateSitesForRun(sitesDir, tag) {
 // times, display, screen, log, and the three opt-in Chromium args) flow through to each
 // site. browserArgs is built the same way config.js's configFromCliArgs() builds it for
 // a single play - `undefined` (not `[]`) when no disable flag was passed, so an empty
-// array here never OUTRANKS a site's own browser.args set via replayright.config.json or
+// array here never OUTRANKS a site's own browser.args set via omnihop.config.json or
 // flow.config (config.js's CLI layer wins over both, and an array REPLACES rather than
 // merges - see config.js's mergeLayer comment).
 //
@@ -651,7 +651,7 @@ function enumerateSitesForRun(sitesDir, tag) {
 // every site's CLI-layer (highest-precedence) output.path would make every site in the
 // batch collapse onto that same one file, each site's write silently clobbering the
 // last. Each site keeps its own resolved output.path (its per-site default, or whatever
-// its own replayright.config.json/flow.config set) instead.
+// its own omnihop.config.json/flow.config set) instead.
 function playOptionsForRunAll(siteId, args) {
   const browserArgs = [];
   if (args.disableDevShmUsage) browserArgs.push('--disable-dev-shm-usage');
@@ -870,7 +870,7 @@ function cmdInit(args = {}) {
   logInfo(`Scaffold config written to ${configPath}`);
 
   // Also write an example file with comments for reference
-  const examplePath = path.join(process.cwd(), 'replayright.config.example.jsonc');
+  const examplePath = path.join(process.cwd(), 'omnihop.config.example.jsonc');
   const exampleContent = buildExampleConfigWithComments();
   fs.writeFileSync(examplePath, exampleContent);
   logInfo(`Example config with comments written to ${examplePath}`);

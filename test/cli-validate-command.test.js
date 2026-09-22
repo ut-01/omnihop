@@ -17,7 +17,7 @@ function writeFlow(sitesDir, siteId, flow) {
 }
 
 test('validate exits 0 and reports valid for a well-formed flow', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-validate-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-validate-cmd-'));
   const siteId = 'valid-flow';
   try {
     writeFlow(sitesDir, siteId, {
@@ -32,7 +32,7 @@ test('validate exits 0 and reports valid for a well-formed flow', () => {
 });
 
 test('validate exits 1 and names the bad step for a broken flow', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-validate-cmd-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-validate-cmd-'));
   const siteId = 'broken-flow';
   try {
     writeFlow(sitesDir, siteId, {

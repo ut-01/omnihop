@@ -57,7 +57,7 @@ function run(args, opts = {}) {
 }
 
 test('--log=json produces one valid JSON object per line, with plausible fields', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-structured-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-structured-'));
   const siteId = 'json-log-check';
   try {
     await recordMinimalFlow(siteId, sitesDir);
@@ -86,7 +86,7 @@ test('--log=json produces one valid JSON object per line, with plausible fields'
 });
 
 test('default text log output is unchanged: "[iso] message" / "[iso] WARN ..." lines', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-structured-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-structured-'));
   const siteId = 'text-log-check';
   try {
     await recordMinimalFlow(siteId, sitesDir);
@@ -105,7 +105,7 @@ test('default text log output is unchanged: "[iso] message" / "[iso] WARN ..." l
 });
 
 test('play writes sites/<id>/runs/<iso>.json with fields matching the actual run', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-structured-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-structured-'));
   const siteId = 'run-record-check';
   try {
     await recordMinimalFlow(siteId, sitesDir);
@@ -134,7 +134,7 @@ test('play writes sites/<id>/runs/<iso>.json with fields matching the actual run
 });
 
 test('a run-record write failure degrades to a warning, not a crash - play still completes with its real exit code', async () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-structured-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-structured-'));
   const siteId = 'run-record-write-fails';
   try {
     await recordMinimalFlow(siteId, sitesDir);

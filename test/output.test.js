@@ -11,7 +11,7 @@ const path = require('node:path');
 const { readJsonl, appendJsonl, mergeAppendRecords, toCsv } = require('../src/output');
 
 function tmpFile() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-output-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-output-test-'));
   return path.join(dir, 'output.records.jsonl');
 }
 

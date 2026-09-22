@@ -3,7 +3,7 @@
 // Wipes the identity-carrying parts of a Chromium persistent profile - cookies, local/
 // session storage, IndexedDB, and the profile-level Preferences files - while leaving
 // everything else (the disk/media Cache, extension state if any) untouched. Opt-in (see
-// record.js's `clearTracking` option): unlike a from-scratch recorder, replayright's
+// record.js's `clearTracking` option): unlike a from-scratch recorder, omnihop's
 // default is to let cookie banners and login state persist across sessions the same
 // stable profile dir already provides - clearing on every run would break any flow that
 // depends on being logged in. Paths verified against a modern (Network Service era,

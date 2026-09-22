@@ -1,4 +1,4 @@
-# replayright
+# omnihop
 
 *Bind a working once. Press two sigils into its seams. Let it wake and walk alone, every
 dawn, needing no further counsel from you.*
@@ -11,10 +11,10 @@ What it does at the appointed hour is fixed and mute — no spirit deliberates, 
 consulted; it walks the same steps it was shown.
 
 ```
-replayright record --id=example --url="https://example.com/search?category=electronics"
-replayright verify --id=example   # replay headed, per-step report
-replayright play   --id=example   # headless; what a schedule runs
-replayright list
+omnihop record --id=example --url="https://example.com/search?category=electronics"
+omnihop verify --id=example   # replay headed, per-step report
+omnihop play   --id=example   # headless; what a schedule runs
+omnihop list
 
 # no install (npm link / global install) yet? the npm scripts work the same way:
 npm run record -- --id=example --url="https://example.com/search?category=electronics"
@@ -103,7 +103,7 @@ so no additional setup is needed beyond `docker build`.
 ### Building
 
 ```bash
-docker build -t replayright:latest .
+docker build -t omnihop:latest .
 ```
 
 ### Running a scheduled flow
@@ -113,7 +113,7 @@ cloud runner would be:
 
 ```bash
 # Replay flow 'example' every day at 3 AM UTC, exit non-zero if the flow is broken.
-0 3 * * * docker run --rm replayright:latest play --id=example
+0 3 * * * docker run --rm omnihop:latest play --id=example
 ```
 
 The image already has `/dev/shm` and GPU disabled by default where needed for most
@@ -122,10 +122,10 @@ GPU support:
 
 ```bash
 # Disable /dev/shm usage (useful in Docker with --shm-size=1g or similar tight limits)
-docker run --rm replayright:latest play --id=example --disable-dev-shm-usage
+docker run --rm omnihop:latest play --id=example --disable-dev-shm-usage
 
 # Enable GPU if available (remove the default --disable-gpu equivalent)
-docker run --rm replayright:latest play --id=example --disable-gpu=false
+docker run --rm omnihop:latest play --id=example --disable-gpu=false
 ```
 
 ### Exit codes

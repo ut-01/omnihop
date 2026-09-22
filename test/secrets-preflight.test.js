@@ -52,7 +52,7 @@ function run(args, env) {
 }
 
 test('play fails fast, naming the missing variable, when a fill placeholder is unresolved', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-secrets-preflight-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-play';
   const siteDir = writeSecretFlow(sitesDir, siteId);
   const env = { ...process.env };
@@ -75,7 +75,7 @@ test('play fails fast, naming the missing variable, when a fill placeholder is u
 });
 
 test('play succeeds once the referenced environment variable is set', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-secrets-preflight-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-play-ok';
   writeSecretFlow(sitesDir, siteId);
 
@@ -91,7 +91,7 @@ test('play succeeds once the referenced environment variable is set', () => {
 });
 
 test('verify fails fast, naming the missing variable, when a fill placeholder is unresolved', () => {
-  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replayright-secrets-preflight-'));
+  const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-verify';
   writeSecretFlow(sitesDir, siteId);
   const env = { ...process.env };
