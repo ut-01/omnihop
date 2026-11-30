@@ -6,7 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const { clearTrackingData } = require('../src/profile');
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 
 // A minimal local page - these tests care about which profile dir a session launches
 // against and what happens to it, not about anything recorded from the page itself.

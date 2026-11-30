@@ -60,6 +60,7 @@ const DOCUMENTED_DEFAULTS = {
   profile: { persist: true, clearTracking: false, dir: null },
   timeouts: { resolveWaitMs: 8000, settleMs: 10000, probeMs: 10000 },
   repeat: { defaultTimes: 5, maxTimes: 50 },
+  quality: { strict: true, maxRowDropRatio: 0.5 },
   output: { path: 'sites/{id}/output.csv', format: 'auto', mode: 'overwrite', dedupeKey: null },
   log: { format: 'text' },
 };

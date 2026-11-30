@@ -12,7 +12,7 @@ const { pathToFileURL } = require('node:url');
 
 const { chromium } = require('playwright');
 
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 const { runFlow } = require('../src/interpret');
 const { verifyFlow } = require('../src/verify');
 const { emitFlow } = require('../src/emit');

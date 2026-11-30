@@ -159,9 +159,18 @@ const DEFAULTS = {
     maxTimes: 50,
   },
 
+  // Data quality gates over extracted rows - see quality.js.
+  quality: {
+    // true: a failed check fails the run (`play` exit 15, `verify` not verified) and its
+    // rows are not published. false: the same checks are only reported.
+    strict: true,
+    // Largest tolerated drop in row count against the last good run, 0..1.
+    maxRowDropRatio: 0.5,
+  },
+
   output: {
-    // `{id}` is substituted with the site id - see resolveOutputPath(). The default is the
-    // same file cli.js writes today (sites/<id>/output.csv).
+    // `{id}` is substituted with the site id - see resolveOutputPath(). Left at this
+    // default, rows go to <sitesDir>/<id>/output.csv, beside flow.json.
     path: 'sites/{id}/output.csv',
     // 'auto' keeps output.js's existing rule: the PATH'S EXTENSION decides ('.json' ->
     // JSON, anything else -> CSV). 'csv' / 'json' force the format regardless of extension.
@@ -218,6 +227,9 @@ const TYPES = {
 
   'repeat.defaultTimes': { type: 'number' },
   'repeat.maxTimes': { type: 'number' },
+
+  'quality.strict': { type: 'boolean' },
+  'quality.maxRowDropRatio': { type: 'number' },
 
   'output.path': { type: 'string' },
   'output.format': { type: 'string', values: ['auto', 'csv', 'json'] },
@@ -577,6 +589,10 @@ function validate(config) {
       + `(${config.repeat.maxTimes}). Raise repeat.maxTimes if that many iterations is really intended.`
     );
   }
+  const dropRatio = config.quality.maxRowDropRatio;
+  if (!(dropRatio >= 0 && dropRatio <= 1)) {
+    throw new Error(`config value "quality.maxRowDropRatio" must be between 0 and 1, got ${dropRatio}.`);
+  }
   return config;
 }
 
@@ -727,6 +743,12 @@ function loadConfig({
 
   validate(config);
 
+  // Whether someone STATED output.path for this run. A config file repeating the default
+  // (which `init` scaffolds) does not count; the environment, flow.config and the command
+  // line do, even when they spell it like the default. See resolveOutputPath().
+  const outputPathStated = [envPatch, flowLayer, cliArgs && configFromCliArgs(cliArgs), cliOverrides]
+    .some((layer) => layer?.output?.path !== undefined);
+
   Object.defineProperty(config, '__meta', {
     value: {
       configPath: foundPath,
@@ -736,6 +758,7 @@ function loadConfig({
       rootDir: foundPath ? path.dirname(foundPath) : path.resolve(cwd),
       layers,
       warnings,
+      outputPathStated,
     },
     enumerable: false,
     writable: false,
@@ -758,13 +781,17 @@ function resolveSitesDir(config, { baseDir } = {}) {
   return path.resolve(rootDirOf(config, baseDir), config.sitesDir);
 }
 
-// `output.path` is a template: `{id}` becomes the site id. The default
-// `sites/{id}/output.csv` reproduces exactly what cli.js writes today, so a run with no
-// config at all lands on the same file it always has.
+// `output.path` is a template: `{id}` becomes the site id, and a relative path resolves
+// against the config rootDir. The untouched default is the exception: it means "beside
+// flow.json", so it follows the resolved sitesDir (--sites-dir moves every artifact of a
+// run together). With the default sitesDir that is the same <rootDir>/sites/<id>/output.csv.
 function resolveOutputPath(config, siteId, { baseDir } = {}) {
   const template = config.output.path;
   if (template.includes('{id}') && !siteId) {
     throw new Error(`config value "output.path" is "${template}" but no site id was given to substitute for {id}.`);
+  }
+  if (template === DEFAULTS.output.path && !config.__meta?.outputPathStated) {
+    return path.join(resolveSitesDir(config, { baseDir }), siteId, 'output.csv');
   }
   return path.resolve(rootDirOf(config, baseDir), template.replace(/\{id\}/g, siteId || ''));
 }

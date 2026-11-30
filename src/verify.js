@@ -10,7 +10,8 @@
 // `verified: true` is deliberately strict: every step must resolve on its PRIMARY
 // selector. Surviving on a fallback is a pass for a daily run but a fail for a fresh
 // recording, because it means the selector we would have chosen is already wrong.
-const { runFlow } = require('./interpret');
+const { runFlow, collectExtractKeys } = require('./interpret');
+const { buildProfile, evaluateQuality, optionalKeys } = require('./quality');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
 
 // Roles whose elements a single printable keystroke plausibly belongs to.
@@ -76,7 +77,7 @@ function auditShape(flow) {
   return { problems, advisories };
 }
 
-function printReport({ shapeProblems, advisories, stats }) {
+function printReport({ shapeProblems, advisories, stats, quality }) {
   logInfo('--- verification report ---', { event: EVENT.VERIFY_REPORT });
 
   for (const problem of shapeProblems) logWarn(`shape: ${problem}`);
@@ -98,6 +99,9 @@ function printReport({ shapeProblems, advisories, stats }) {
 
   for (const w of stats.warnings) logWarn(`  ${w.path} ${w.type}: ${w.message}`);
   for (const e of stats.errors) logError(`  ${e.path} ${e.type}: ${e.message}`);
+  for (const i of quality.issues) {
+    (i.severity === 'FAIL' ? logError : logWarn)(`  data quality [${i.severity}] ${i.message}`, { event: EVENT.DATA_QUALITY });
+  }
   if (stats.aborted) logError(`run aborted: ${stats.aborted}`);
 }
 
@@ -126,7 +130,14 @@ async function verifyFlow(flow, options = {}) {
     onAssert: options.onAssert,
   });
 
-  printReport({ shapeProblems, advisories, stats });
+  // Only the data checks that need no history: verify never reads or writes the baseline.
+  const profile = buildProfile(stats.records, collectExtractKeys(flow.steps), {
+    emptyRecordsSkipped: stats.emptyRecordsSkipped,
+    optional: optionalKeys(flow.steps),
+  });
+  const quality = evaluateQuality(profile, null, options.quality);
+
+  printReport({ shapeProblems, advisories, stats, quality });
 
   const reasons = [];
   if (shapeProblems.length) reasons.push(`${shapeProblems.length} structural problem(s)`);
@@ -134,12 +145,15 @@ async function verifyFlow(flow, options = {}) {
   if (stats.aborted) reasons.push('the run aborted');
   if (stats.fallbacks.length) reasons.push(`${stats.fallbacks.length} step(s) needed a fallback selector`);
   if (stats.actions === 0) reasons.push('no steps executed at all');
+  if (quality.gate) {
+    reasons.push(`data suspect: ${quality.issues.filter((i) => i.severity === 'FAIL').map((i) => i.message).join('; ')}`);
+  }
 
   const ok = reasons.length === 0;
   if (ok) logInfo('VERIFIED - safe to schedule.');
   else logWarn(`NOT VERIFIED: ${reasons.join('; ')}. Re-record the affected block, or edit flow.json by hand.`);
 
-  return { ok, reasons, stats, shapeProblems, advisories };
+  return { ok, reasons, stats, shapeProblems, advisories, quality };
 }
 
 module.exports = { verifyFlow, auditShape };

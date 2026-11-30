@@ -79,6 +79,7 @@ const EVENT = {
   OUTPUT_WRITTEN: 'output-written',
   DRIFT_OK: 'drift-ok',
   DRIFT_DETECTED: 'drift-detected',
+  DATA_QUALITY: 'data-quality',
   RUN_RECORD_WRITE_FAILED: 'run-record-write-failed',
   RUN_BATCH_STARTED: 'run-batch-started',
   RUN_SITE_COMPLETED: 'run-site-completed',
