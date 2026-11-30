@@ -83,9 +83,9 @@ test('the Preview button shows the ranked-candidate breakdown for an item-pick l
   assert.strictEqual(seen.itemPreviewVisible, true, 'item stage defines previewDetails(), so the button shows');
   assert.strictEqual(seen.detailHiddenBefore, true, 'detail starts collapsed');
   assert.strictEqual(seen.detailVisibleAfter, true, 'clicking Preview reveals the breakdown');
-  assert.match(seen.detailText, /Ranked candidates:/);
-  assert.match(seen.detailText, /Occurrence count/);
-  assert.match(seen.detailText, /Item tag:/);
+  assert.match(seen.detailText, /Ways to find each item/);
+  assert.match(seen.detailText, /Times what you clicked appears/);
+  assert.match(seen.detailText, /Element type:/);
   assert.strictEqual(seen.detailHiddenAfterToggle, true, 'clicking Preview again collapses it');
   assert.strictEqual(seen.detailHiddenAfterLevelChange, true, 'moving to a different level collapses stale detail');
 });

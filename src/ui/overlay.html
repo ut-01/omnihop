@@ -1,8 +1,9 @@
 <!--
   overlay.html - markup template for the recording overlay's shadow DOM content.
 
-  Just the toolbar chrome: a persistent open-block strip and a row of two marker
-  buttons, icon + letter caption each. No inline styles (overlay.css owns all of
+  Just the toolbar chrome: a persistent open-block strip, a row of marker buttons
+  (icon + plain-language caption each, plus a settings gear), and the small panels the
+  Check, Wait and "+ Field" buttons open. No inline styles (overlay.css owns all of
   that) and no aria-label baked in here - overlay.js sets it at mount time and
   again on every state change, since the label IS the marker meaning Playwright's
   own selector generator reads back out of the recorded action (see CLAUDE.md).
@@ -18,10 +19,10 @@
   template into the shadow root; nothing here is ever queried by tag or class
   alone.
 
-  Icons are plain Unicode placeholders (Phase 2.2) - swap for real icon files in
-  Phase 3 without touching this structure. The R/F letter captions stay: they're
-  what the docs, the CLI hints and muscle memory all refer to, so icon-only would
-  cost more than it gains.
+  Icons are plain Unicode placeholders. The visible captions are only for people: the
+  accessible name the recorder reads is the `playright:` aria-label, which uses the
+  short internal names (R, F, assert, wait) and must not change - old recordings
+  depend on it.
 
   The drag handle carries a `playright:ui:drag-handle` marker even though the drag
   gesture itself (mousedown/mousemove/mouseup, wired in overlay.js) never fires a
@@ -39,31 +40,37 @@
   role=button, same as every other marker-carrying element here) is what makes
   aria-label become the accessible name Playwright's role locator reads.
 -->
-<div class="pr-open-strip" data-pr="open-strip" hidden></div>
 <div class="pr-row" data-pr="row">
-  <button type="button" class="pr-drag-handle" data-pr="drag-handle" aria-label="playright:ui:drag-handle" title="Drag to move">
+  <button type="button" class="pr-drag-handle" data-pr="drag-handle" aria-label="playright:ui:drag-handle" title="Drag to move this toolbar">
     <span aria-hidden="true">&#8942;&#8942;</span>
   </button>
   <button type="button" class="pr-btn pr-btn--r" data-pr="r-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#10227;</span>
-    <span class="pr-btn-label">R</span>
+    <span class="pr-btn-label">Repeat pages</span>
   </button>
   <button type="button" class="pr-btn pr-btn--f" data-pr="f-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#9638;</span>
-    <span class="pr-btn-label">F</span>
+    <span class="pr-btn-label">For each item</span>
   </button>
   <button type="button" class="pr-btn pr-btn--a" data-pr="a-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#10003;</span>
-    <span class="pr-btn-label">A</span>
+    <span class="pr-btn-label">Check</span>
+  </button>
+  <button type="button" class="pr-btn pr-btn--w" data-pr="w-btn">
+    <span class="pr-btn-icon" aria-hidden="true">&#9201;</span>
+    <span class="pr-btn-label">Wait</span>
   </button>
   <button type="button" class="pr-btn pr-btn--settings" data-pr="settings-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#9881;</span>
-    <span class="pr-btn-label">⚙</span>
   </button>
 </div>
 
+<!-- Everything below floats beside the button row (see overlay.css .pr-extras). -->
+<div class="pr-extras" data-pr="extras">
+<div class="pr-open-strip" data-pr="open-strip" hidden></div>
+
 <!--
-  Assert panel (the third sigil, "A"). Unlike R/F, an assert has no open/close pairing
+  Check panel (`assert` in code and flow.json). Unlike R/F, an assert has no open/close pairing
   and no out-of-band scope/item split to reconstruct - it resolves to one outcome in one
   instant, the same shape "+ Field" (below) already uses for a field pick. That is why
   this reuses the exact same mechanism rather than inventing a new one: pick the check
@@ -80,21 +87,41 @@
   Hidden by default; overlay.js toggles it on the A button's click, independent of
   R/F/fState - a page-scoped assert is not tied to being inside an open F body.
 -->
-<div class="pr-assert" data-pr="assert" hidden>
+<div class="pr-panel pr-assert" data-pr="assert" hidden>
   <select class="pr-field pr-field--a" data-pr="assert-type">
-    <option value="exists">Element exists</option>
-    <option value="not-exists">Element not found</option>
-    <option value="multiple">Multiple elements found</option>
-    <option value="text-equals">Text equals…</option>
+    <option value="exists">Element is there</option>
+    <option value="not-exists">Element is not there</option>
+    <option value="multiple">More than one element</option>
+    <option value="text-equals">Text is exactly…</option>
     <option value="text-contains">Text contains…</option>
-    <option value="attribute">Attribute equals…</option>
+    <option value="attribute">Attribute is…</option>
     <option value="url-contains">URL contains…</option>
-    <option value="url-equals">URL equals…</option>
+    <option value="url-equals">URL is exactly…</option>
   </select>
   <input type="text" class="pr-field" data-pr="assert-attr" placeholder="Attribute name" hidden autocomplete="off" />
   <input type="text" class="pr-field" data-pr="assert-value" placeholder="Expected value" hidden autocomplete="off" />
-  <button type="button" class="pr-pill pr-pill--a" data-pr="assert-pick-btn" aria-label="playright:assert:pick" disabled>Pick target</button>
-  <button type="button" class="pr-pill pr-pill--a" data-pr="assert-capture-btn" aria-label="playright:assert:pick" hidden>Capture</button>
+  <button type="button" class="pr-pill pr-pill--a" data-pr="assert-pick-btn" aria-label="playright:assert:pick" disabled>Pick element</button>
+  <button type="button" class="pr-pill pr-pill--a" data-pr="assert-capture-btn" aria-label="playright:assert:pick" hidden>Use this URL</button>
+</div>
+
+<!--
+  Wait panel. Same arm -> pick -> capture shape as the Check panel: choose "appears" or
+  "disappears" and a timeout, press "Pick element", click the element. The pick travels
+  out-of-band over __pwEvent; ir.js turns it into `waitFor` on the step recorded just
+  before. The pick button's marker is fixed (`playright:wait:pick`); the toggle and the
+  two controls carry `playright:ui:` markers so they are dropped.
+-->
+<div class="pr-panel pr-wait" data-pr="wait" hidden>
+  <div class="pr-panel-label" data-pr="wait-label">After the last step, wait until an element</div>
+  <select class="pr-field pr-field--w" data-pr="wait-state">
+    <option value="visible">appears</option>
+    <option value="hidden">disappears</option>
+  </select>
+  <label class="pr-wait-timeout">
+    <span data-pr="wait-timeout-label">Give up after (seconds, up to 600)</span>
+    <input type="number" class="pr-field pr-field--w" data-pr="wait-timeout" value="30" min="0.1" max="600" step="any" autocomplete="off" />
+  </label>
+  <button type="button" class="pr-pill pr-pill--w" data-pr="wait-pick-btn" aria-label="playright:wait:pick">Pick element</button>
 </div>
 
 <!--
@@ -127,7 +154,12 @@
   Playwright's recorder reads its accessible name - rather than mutated inside the click
   handler that fires the very action being recorded.
 -->
-<div class="pr-field-custom" data-pr="field-custom" hidden>
-  <input type="text" class="pr-field pr-field--fixed" data-pr="field-input" placeholder="Field name" autocomplete="off" />
-  <button type="button" class="pr-pill pr-pill--f" data-pr="field-confirm-btn" disabled>Add</button>
+<form class="pr-panel pr-field-custom" data-pr="field-custom" hidden>
+  <div class="pr-panel-label">Name the field, then press Enter</div>
+  <input type="text" class="pr-field" data-pr="field-input" placeholder="Field name" autocomplete="off" />
+  <div class="pr-panel-actions">
+    <button type="submit" class="pr-pill pr-pill--f" data-pr="field-confirm-btn" disabled>Add</button>
+    <button type="button" class="pr-pill pr-pill--f" data-pr="field-cancel-btn">Cancel</button>
+  </div>
+</form>
 </div>

@@ -212,6 +212,19 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
     // channel F's scope/field picks already use - intercepted here rather than
     // pushed into overlayEvents, since it isn't a flow step, just UI state to
     // remember across navigations (see the domcontentloaded restore() call below).
+    // The toolbar asks before a "Wait" pick whether there is a step it can follow.
+    // Answered by folding what has been recorded so far with the real rules.
+    if (payload.type === 'wait' && payload.query) {
+      const { waitTarget } = buildFlow({ siteId, actionLog, overlayEvents });
+      if (waitTarget.step) return null;
+      return waitTarget.afterBlock ? 'after-block' : 'no-step';
+    }
+    if (payload.type === 'ui' && payload.kind === 'orientation') {
+      markerState.orientation = payload.orientation;
+      return;
+    }
+    // A "For each item" block is open only once an item has actually been picked.
+    if (payload.type === 'F' && payload.phase === 'scope') markerState.fOpen = true;
     if (payload.type === 'ui' && payload.kind === 'position') {
       markerState.position = payload.mode === 'free'
         ? { mode: 'free', leftFrac: payload.leftFrac, topFrac: payload.topFrac }
@@ -269,22 +282,12 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
     actionLog.push(entry);
 
     if (isOverlayAction(action, MARKER_PREFIX)) {
-      const marker = parseMarker(action, MARKER_PREFIX);
+      // Only a click presses a button (see ir.js). Toolbar position and orientation
+      // arrive over __pwEvent instead: a settings choice made by mouse is recorded as
+      // `check`, and one made through its text label is not recorded at all.
+      const marker = action.name === 'click' ? parseMarker(action, MARKER_PREFIX) : null;
       if (marker?.kind === 'R') markerState.rOpen = marker.phase === 'start';
-      if (marker?.kind === 'F') {
-        if (marker.phase === 'arm') markerState.fOpen = true;
-        if (marker.phase === 'close') markerState.fOpen = false;
-      }
-      // Settings-panel radio clicks are real recorded actions, so - unlike the
-      // drag handle's free-form drop, which never fires a `click` and instead
-      // arrives via the __pwEvent interception above - their new value is learned
-      // straight from the marker on the click itself.
-      if (marker?.kind === 'ui' && marker.phase === 'position' && marker.label) {
-        markerState.position = { mode: 'corner', corner: marker.label };
-      }
-      if (marker?.kind === 'ui' && marker.phase === 'orientation' && marker.label) {
-        markerState.orientation = marker.label;
-      }
+      if (marker?.kind === 'F' && marker.phase === 'close') markerState.fOpen = false;
       return; // no point enriching our own buttons
     }
 
@@ -324,9 +327,11 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
       await context.close().catch(() => {});
     }
   } else {
-    logInfo('Recording. Use the R and F buttons on the right-hand side of the browser window.', { event: EVENT.RECORDING_STARTED });
-    logInfo('  R  press once to open a repeat block, again to close it.');
-    logInfo('  F  press once, then click the container, then one item. Everything after that repeats per item.');
+    logInfo('Recording. Use the toolbar inside the browser window.', { event: EVENT.RECORDING_STARTED });
+    logInfo('  Repeat pages   press before the steps for one page, and again after the next-page click.');
+    logInfo('  For each item  press, click the whole list, then one item. Do the steps for one item, then press again.');
+    logInfo('  Check          make a replay fail if the page does not look as expected.');
+    logInfo('  Wait           after a step, wait for something to appear or disappear.');
     logInfo('Close the browser window when the flow is complete.');
   }
 

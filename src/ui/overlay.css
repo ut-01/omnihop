@@ -1,6 +1,6 @@
 /*
-  overlay.css - all styling for the recording overlay's toolbar chrome (the R/F
-  buttons and the open-block strip).
+  overlay.css - all styling for the recording overlay's toolbar chrome (the buttons,
+  their panels and the open-block strip).
 
   Injected as a <style> element inside the overlay's own open shadow root (see
   overlay.js), so none of this can bleed into the recorded page and - the reason for
@@ -14,7 +14,7 @@
 
   The floating toast, the cursor-following pick label and the hover-badge live
   OUTSIDE this shadow root entirely (built and styled from overlay.js, appended to
-  document.documentElement) - see the comment above ensureChromeStyle() there for
+  document.documentElement) - see the comment above chromeCss() there for
   why. This file only ever covers the toolbar itself.
 */
 
@@ -31,7 +31,7 @@
 :host {
   /* Chrome tokens, shared with the light-DOM picker/settings panels via the
      chromeVar() bridge in overlay.js (the same getComputedStyle(host) trick
-     zTier() already uses for --pr-z-*) - one dark design language instead of
+     the toolbar's computed style) - one dark design language instead of
      two copies of the same values drifting independently. The toolbar is
      permanently dark now (no more prefers-color-scheme light variant) so it
      reads as the same system as those panels rather than a bolted-on light
@@ -48,31 +48,91 @@
   --pr-accent-f-tint: rgba(0, 122, 255, .12);
   --pr-accent-a: #34c759;
   --pr-accent-a-tint: rgba(52, 199, 89, .12);
+  --pr-accent-w: #ff9f0a;
+  --pr-accent-w-tint: rgba(255, 159, 10, .12);
 
-  /* Stacking tiers shared by every layer this overlay mounts (see overlay.js's
-     data-playright-chrome layers - the picker reads --pr-z-picker off this element
-     via getComputedStyle, since a light-DOM layer sits outside this shadow tree and
-     cannot resolve var(--pr-z-picker) through normal CSS inheritance). Buttons stay
-     on top of everything; a future pause layer sits below the buttons but above the
-     picker; the picker sits at the bottom of the three. */
+  /* The top stacking level. The settings panel, messages and level panel use the same
+     value and are later in the document, so they draw above the toolbar; the picker
+     sits two below (see chromeCss() in overlay.js). */
   --pr-z-overlay: 2147483647;
-  --pr-z-pause: 2147483646;
-  --pr-z-picker: 2147483645;
 
-  position: fixed;
+  /* `!important` here outranks any rule the recorded page writes against the host
+     element. Position (top/left/...) and flex-direction are set inline by overlay.js
+     and so are not marked. */
+  position: fixed !important;
+  top: 12px;
   right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: var(--pr-z-overlay);
-  display: flex;
+  z-index: var(--pr-z-overlay) !important;
+  display: flex !important;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: var(--pr-chrome-fg);
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none !important;
+  filter: none !important;
+  float: none !important;
+  width: max-content !important;
+  height: auto !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 24px) !important;
+  box-sizing: border-box !important;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+  letter-spacing: normal !important;
+  text-transform: none !important;
+  direction: ltr !important;
+  color: var(--pr-chrome-fg) !important;
 }
 
-/* Persistent "R open · F open" strip - answers "what's still open" without
+/* The "what is on" strip and the panels float beside the button row, so showing them
+   never moves the toolbar. overlay.js sets data-side-x/y to the nearest window edges and
+   limits the height; past that the area scrolls. */
+.pr-extras {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  align-items: var(--pr-align, flex-end);
+  gap: 6px;
+  width: max-content;
+  max-width: min(200px, calc(100vw - 24px));
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.pr-extras > * {
+  flex: none;
+}
+
+:host([data-side-x="left"]) .pr-extras {
+  right: auto;
+  left: calc(100% + 6px);
+}
+
+:host([data-side-y="bottom"]) .pr-extras {
+  top: auto;
+  bottom: 0;
+}
+
+:host([data-orientation="horizontal"]) .pr-extras {
+  top: calc(100% + 6px);
+  right: 0;
+}
+
+:host([data-orientation="horizontal"][data-side-x="left"]) .pr-extras {
+  right: auto;
+  left: 0;
+}
+
+:host([data-orientation="horizontal"][data-side-y="bottom"]) .pr-extras {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+/* Persistent "what is still on" strip - answers "what's still open" without
    opening flow.json. Sits above the button row (see overlay.html's element
    order); hidden via the `hidden` attribute rather than display:none in CSS so
    overlay.js can toggle it with a single property. */
@@ -81,8 +141,12 @@
   font-weight: 600;
   letter-spacing: .04em;
   text-transform: uppercase;
-  color: var(--pr-chrome-muted);
-  padding-right: 2px;
+  color: var(--pr-chrome-fg);
+  background: var(--pr-chrome-bg);
+  border-radius: 4px;
+  padding: 3px 6px;
+  white-space: pre-line;
+  text-align: right;
 }
 
 .pr-open-strip[hidden] {
@@ -100,9 +164,12 @@
      isn't an inherited CSS property by default, so this needs the explicit
      `inherit` to pick up the host's value. */
   flex-direction: inherit;
-  align-items: center;
-  gap: 6px;
+  align-items: stretch;
+  justify-content: var(--pr-align, flex-end);
+  gap: 5px;
   padding: 5px;
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--pr-chrome-bg);
   border-radius: var(--pr-chrome-radius);
   box-shadow: var(--pr-chrome-shadow);
@@ -122,8 +189,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 33px;
+  height: 16px;
   flex: none;
   /* Reset the <button> defaults (border/background/padding/font) - this has to
      be a real button, not a div, for its aria-label to become an accessible
@@ -145,14 +211,16 @@
   outline-offset: 1px;
 }
 
-/* Vertical layout (the default) stacks R/F/gear in a column, so the grip
-   glyph should lie on its side to still read as "drag" along the row it
-   actually moves in. overlay.js's applyOrientation() sets data-orientation
-   on the host alongside flex-direction, giving CSS a stable hook instead of
-   string-matching the style attribute. */
+/* In the default vertical layout the grip is a short full-width bar above the buttons;
+   in horizontal layout it is a narrow column to their left. overlay.js's
+   applyOrientation() sets data-orientation on the host, a stable hook for this. */
 :host([data-orientation="horizontal"]) .pr-drag-handle {
-  width: 33px;
-  height: 16px;
+  width: 16px;
+  height: auto;
+}
+
+:host([data-orientation="horizontal"]) .pr-row {
+  flex-wrap: wrap;
 }
 
 .pr-drag-handle:hover {
@@ -162,19 +230,19 @@
 
 .pr-btn {
   position: relative;
-  /* 25% smaller than the original 44px, text/icon sizes unchanged. */
-  width: 33px;
-  height: 33px;
-  border-radius: 50%;
+  flex: none;
+  height: 30px;
+  border-radius: 999px;
   border: 2px solid var(--pr-accent);
   background: transparent;
   color: var(--pr-chrome-fg);
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 1px;
-  padding: 0;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 10px;
+  white-space: nowrap;
+  font: inherit;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease,
     transform 120ms ease, box-shadow 120ms ease;
@@ -195,13 +263,18 @@
   --pr-accent-tint: var(--pr-accent-a-tint);
 }
 
+.pr-btn--w {
+  --pr-accent: var(--pr-accent-w);
+  --pr-accent-tint: var(--pr-accent-w-tint);
+}
+
 .pr-btn-icon {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
 .pr-btn-label {
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: .02em;
   line-height: 1;
@@ -223,7 +296,7 @@
   outline-offset: 2px;
 }
 
-/* rOpen / fOpen (armed-and-committed) state, driven from overlay.js. Kept as a
+/* Block open / panel open state, driven from overlay.js. Kept as a
    class rather than inline styles so :hover/:active still compose over it. */
 .pr-btn.is-active {
   background: var(--pr-accent);
@@ -234,7 +307,7 @@
   background: var(--pr-accent);
 }
 
-/* Field-pick pills (Phase 3.2) - a compact row under R/F, shown only while an F body
+/* Field-pick pills (Phase 3.2) - a compact row under the buttons, shown only while an F body
    is open (see overlay.js's updateFieldsVisibility()). `[hidden]` rather than a class
    toggle for the same "idle toolbar paints nothing extra" reasoning as .pr-open-strip
    above. */
@@ -276,6 +349,7 @@
 .pr-pill--r { --pr-accent: var(--pr-accent-r); --pr-accent-tint: var(--pr-accent-r-tint); }
 .pr-pill--f { --pr-accent: var(--pr-accent-f); --pr-accent-tint: var(--pr-accent-f-tint); }
 .pr-pill--a { --pr-accent: var(--pr-accent-a); --pr-accent-tint: var(--pr-accent-a-tint); }
+.pr-pill--w { --pr-accent: var(--pr-accent-w); --pr-accent-tint: var(--pr-accent-w-tint); }
 
 .pr-pill:hover {
   background: var(--pr-accent-tint);
@@ -327,56 +401,70 @@
   outline-offset: 1px;
 }
 
-/* The field-name box sits inline next to R/F rather than stretching to fill a
-   column like the assert panel's inputs do, so it alone needs an explicit width. */
-.pr-field--fixed {
-  width: 100px;
-}
-
 .pr-field--a {
   --pr-field-accent: var(--pr-accent-a);
 }
 
-.pr-field-custom {
+.pr-field--w {
+  --pr-field-accent: var(--pr-accent-w);
+}
+
+/* A native dropdown list is painted by the OS on a light background. */
+.pr-field option {
+  color: #000;
+}
+
+.pr-panel-actions {
   display: flex;
   gap: 4px;
-  align-items: center;
   justify-content: flex-end;
 }
 
-.pr-field-custom[hidden] {
-  display: none;
-}
-
-/* Assert panel (the "A" sigil). Same "[hidden] -> display:none, idle toolbar paints
-   nothing extra" reasoning as .pr-fields above; shown/hidden by the A button rather
-   than by fState, since a page-scoped assert is not tied to an open F body. */
-.pr-assert {
+/* Check and Wait panels: shown/hidden by their toolbar buttons (never both at once)
+   rather than by fState, since neither is tied to an open "For each item" block. Same
+   "[hidden] -> display:none, idle toolbar paints nothing extra" reasoning as
+   .pr-fields above. */
+.pr-panel {
+  margin: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
   align-items: stretch;
-  max-width: 180px;
-  /* Unlike the button row, this panel is not itself `.pr-row` - it is a sibling
-     floated directly on the transparent `:host`, so without its own card background
-     it painted nothing behind the dropdown/inputs/pills but the recorded page
-     showing through. Against a light page that left the ~6%-white-tint inputs and
-     the outline-only `.pr-pill` buttons all but invisible. Same card language as
-     `.pr-row` so it reads as part of the same toolbar instead of floating loose. */
+  width: 180px;
+  box-sizing: border-box;
+  /* These are siblings of .pr-row floated directly on the transparent `:host`, so
+     without their own card background the recorded page shows through and the
+     inputs and outline-only pills are all but invisible on a light page. */
   padding: 6px;
   background: var(--pr-chrome-bg);
   border-radius: var(--pr-chrome-radius);
   box-shadow: var(--pr-chrome-shadow);
 }
 
-.pr-assert[hidden] {
+.pr-panel[hidden] {
   display: none;
+}
+
+.pr-panel-label,
+.pr-wait-timeout {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.pr-wait-timeout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 /* Settings button styling (Phase 3.4) */
 .pr-btn--settings {
   --pr-accent: var(--pr-accent-f);
   --pr-accent-tint: var(--pr-accent-f-tint);
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+  align-self: center;
 }
 
 /* Settings panel (Phase 3.4) - mounted in light DOM, styled here via ensureChromeStyle */

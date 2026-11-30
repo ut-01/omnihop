@@ -13,6 +13,7 @@ COPY package.json package-lock.json* ./
 RUN npm install --ignore-scripts
 
 # Copy the rest of the source
+COPY index.js ./
 COPY src ./src
 COPY sites ./sites
 

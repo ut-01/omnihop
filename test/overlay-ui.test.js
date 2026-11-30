@@ -55,13 +55,13 @@ test('toast renders with good tone: green stripe, checkmark icon, dark backgroun
 
     // Wait for toast to appear and finish its enter transition
     await page.waitForFunction(() => {
-      const toast = document.querySelector('.pr-toast.pr-toast--good');
+      const toast = document.querySelector('.pr-toast-layer')?.shadowRoot.querySelector('.pr-toast.pr-toast--good');
       return toast && toast.classList.contains('is-visible');
     }, { timeout: 5000 });
 
     // Test the toast properties
     const toastState = await page.evaluate(() => {
-      const toast = document.querySelector('.pr-toast.pr-toast--good');
+      const toast = document.querySelector('.pr-toast-layer')?.shadowRoot.querySelector('.pr-toast.pr-toast--good');
       if (!toast) return { exists: false };
       const icon = toast.querySelector('[data-pr="toast-icon"]')?.textContent;
       const text = toast.querySelector('[data-pr="toast-text"]')?.textContent;
@@ -89,7 +89,7 @@ test('toast renders with good tone: green stripe, checkmark icon, dark backgroun
       `expected checkmark icon for good tone, got: ${toastState.icon}`
     );
     assert.ok(
-      toastState.text && toastState.text.includes('Matched'),
+      toastState.text && toastState.text.includes('Found'),
       `expected the successful-pick headline, got: ${toastState.text}`
     );
     // Accent stripe: the green (#34c759) left border, not just background color.
@@ -135,13 +135,13 @@ test('toast renders with neutral tone: gray stripe, dot icon', async () => {
 
     // Wait for neutral toast to appear
     await page.waitForFunction(() => {
-      const toast = document.querySelector('.pr-toast.pr-toast--neutral');
+      const toast = document.querySelector('.pr-toast-layer')?.shadowRoot.querySelector('.pr-toast.pr-toast--neutral');
       return toast && toast.classList.contains('is-visible');
     }, { timeout: 3000 });
 
     // Test the toast properties
     const toastState = await page.evaluate(() => {
-      const toast = document.querySelector('.pr-toast.pr-toast--neutral');
+      const toast = document.querySelector('.pr-toast-layer')?.shadowRoot.querySelector('.pr-toast.pr-toast--neutral');
       if (!toast) return { exists: false };
       const icon = toast.querySelector('[data-pr="toast-icon"]')?.textContent;
       const classes = toast.className;
@@ -209,7 +209,7 @@ test('toast renders with bad tone: red stripe, error icon', async () => {
     await page.waitForFunction(() => {
       const host = document.getElementById('playright-overlay');
       const fBtn = host.shadowRoot.querySelector('[data-pr="f-btn"]');
-      return fBtn && fBtn.title && fBtn.title.includes('one repeating item');
+      return fBtn && fBtn.title && fBtn.title.includes('one item inside that list');
     }, { timeout: 5000 });
 
     // The toast element already exists (from the "step 1/2" and "step 2/2" prompts).
@@ -224,7 +224,7 @@ test('toast renders with bad tone: red stripe, error icon', async () => {
     // time text is written the class for THAT call is already in place.
     await page.evaluate(() => {
       window.__toastHistory = [];
-      const textEl = document.querySelector('[data-pr="toast-text"]');
+      const textEl = document.querySelector('.pr-toast-layer').shadowRoot.querySelector('[data-pr="toast-text"]');
       const toastEl = textEl.closest('.pr-toast');
       const iconEl = toastEl.querySelector('[data-pr="toast-icon"]');
       const desc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
@@ -261,7 +261,7 @@ test('toast renders with bad tone: red stripe, error icon', async () => {
       `expected error icon for bad tone, got: ${badEntry.icon}`
     );
     assert.ok(
-      badEntry.text && badEntry.text.includes('not inside the container'),
+      badEntry.text && badEntry.text.includes('not inside the list'),
       `expected the out-of-container error text, got: ${badEntry.text}`
     );
 
@@ -270,7 +270,7 @@ test('toast renders with bad tone: red stripe, error icon', async () => {
     // (verified directly by the good/neutral tests) - this confirms the stylesheet
     // actually maps pr-toast--bad to the right colors.
     const style = await page.evaluate(() => {
-      const toast = document.querySelector('.pr-toast');
+      const toast = document.querySelector('.pr-toast-layer').shadowRoot.querySelector('.pr-toast');
       const prevClass = toast.className;
       toast.className = 'pr-toast pr-toast--bad is-visible';
       const cs = window.getComputedStyle(toast);
@@ -331,7 +331,7 @@ test('open-strip shows "R OPEN" when R button is active', async () => {
 
     assert.strictEqual(
       stripText,
-      'R open',
+      'Repeat pages: on',
       'strip should show "R OPEN" when R button is active'
     );
 
@@ -376,7 +376,7 @@ test('open-strip shows "F OPEN" when F is armed', async () => {
 
     assert.strictEqual(
       stripText,
-      'F open',
+      'For each item: on',
       'strip should show "F OPEN" when F is armed'
     );
 
@@ -433,7 +433,7 @@ test('open-strip shows "R OPEN · F OPEN" when both are active', async () => {
 
     assert.strictEqual(
       stripText,
-      'R open · F open',
+      'Repeat pages: on\nFor each item: on',
       'strip should show both markers when both are open'
     );
   };
@@ -466,7 +466,7 @@ test('open-strip hides when all blocks are closed', async () => {
       const strip = host.shadowRoot.querySelector('[data-pr="open-strip"]');
       return strip.textContent;
     });
-    assert.strictEqual(stripText, 'R open', 'strip should show "R OPEN" when R is open');
+    assert.strictEqual(stripText, 'Repeat pages: on', 'strip should show "R OPEN" when R is open');
 
     // Close R by clicking it again
     await page.evaluate(() => {
@@ -520,7 +520,7 @@ test('open-strip reflects state set via window.__playright.restore(), not just b
       const el = host.shadowRoot.querySelector('[data-pr="open-strip"]');
       return { text: el.textContent, hidden: el.hidden };
     });
-    assert.strictEqual(strip.text, 'R open', 'restore({rOpen:true}) should show "R open"');
+    assert.strictEqual(strip.text, 'Repeat pages: on', 'restore({rOpen:true}) should show "R open"');
     assert.strictEqual(strip.hidden, false, 'strip should be visible after restore(rOpen)');
 
     // The R button itself should also reflect the restored state (active + aria-label
@@ -548,7 +548,7 @@ test('open-strip reflects state set via window.__playright.restore(), not just b
     });
     assert.strictEqual(
       strip.text,
-      'R open · F open',
+      'Repeat pages: on\nFor each item: on',
       'restore({rOpen:true, fOpen:true}) should show both markers'
     );
     assert.strictEqual(strip.hidden, false, 'strip should stay visible with both restored open');

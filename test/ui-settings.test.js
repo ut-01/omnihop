@@ -19,6 +19,9 @@ const FIXTURE_URL = pathToFileURL(
 ).href;
 
 const SITE_ID = '_test_ui_settings';
+// Recordings go to a throwaway folder, never the repository's sites/.
+const SITES_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-ui-settings-'));
+test.after(() => fs.rmSync(SITES_DIR, { recursive: true, force: true }));
 
 // Clean up after tests
 test.after(() => {
@@ -60,6 +63,7 @@ test('settings panel opens and closes when gear button is clicked', async () => 
   };
 
   const { flow } = await recordSite({
+    sitesDir: SITES_DIR,
     siteId: SITE_ID + '_toggle',
     url: FIXTURE_URL,
     drive,
@@ -122,6 +126,7 @@ test('toolbar position changes when position option is selected', async () => {
   };
 
   const { flow } = await recordSite({
+    sitesDir: SITES_DIR,
     siteId: SITE_ID + '_position',
     url: FIXTURE_URL,
     drive,
@@ -171,6 +176,7 @@ test('toolbar orientation changes when orientation option is selected', async ()
   };
 
   const { flow } = await recordSite({
+    sitesDir: SITES_DIR,
     siteId: SITE_ID + '_orientation',
     url: FIXTURE_URL,
     drive,
@@ -201,6 +207,7 @@ test('UI markers are dropped from flow.json and never appear as steps', async ()
   };
 
   const { flow } = await recordSite({
+    sitesDir: SITES_DIR,
     siteId: SITE_ID + '_markers',
     url: FIXTURE_URL,
     drive,
@@ -271,6 +278,7 @@ test('settings panel is appended to document.documentElement with data-playright
   };
 
   const { flow } = await recordSite({
+    sitesDir: SITES_DIR,
     siteId: SITE_ID + '_markers',
     url: FIXTURE_URL,
     drive,

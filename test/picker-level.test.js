@@ -288,8 +288,8 @@ test('Shift-click forces the stepper; a detached selection cannot be used; F can
     seen.stale = await levelState(page);
     seen.useDisabled = await levelButton(page, 'use').isDisabled();
 
-    // F while the stepper is open cancels the whole F - nothing is sent, nothing kept.
-    await page.getByRole('button', { name: 'playright:F:arm' }).click();
+    // F while the stepper is open cancels the whole F - nothing is kept.
+    await page.getByRole('button', { name: 'playright:ui:F:cancel' }).click();
     seen.afterCancel = await levelState(page);
     seen.panelHidden = await page.locator('[data-pr="level-panel"]').isHidden();
   });

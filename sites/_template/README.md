@@ -4,19 +4,23 @@
 npm run record -- --id=<target-id> --url="https://example.com/records"
 ```
 
-A browser opens with two buttons on the right-hand side. **Do not hand-write selectors** —
-everything comes from what you click.
+A browser opens with a toolbar. **Do not hand-write selectors** - everything comes from
+what you click. The main [README](../../README.md) explains every button; this page adds
+detail on what ends up in `flow.json`.
 
-## The two buttons
+## The two loop buttons
 
-**R — repeat.** Press once to open a repeat block, again to close it. Everything in
+The toolbar says **Repeat pages** and **For each item**; this page uses their short names,
+**R** (`repeat`) and **F** (`foreach`).
+
+**R - repeat.** Press once to open a repeat block, again to close it. Everything in
 between runs up to 5 times. If the last thing in the block is a click (a "Next" control),
 that control is remembered as the loop's exit condition: replay stops as soon as it is
 missing or disabled, rather than burning the remaining iterations.
 
-**F — foreach.** Press once, then:
+**F - foreach.** Press once, then:
 
-1. Click the **container** holding the repeating entries — the list or grid, not one entry.
+1. Click the **container** holding the repeating entries - the list or grid, not one entry.
 2. Click **one of the entries** inside it.
 
 Neither click reaches the site, so picking a repeating entry cannot navigate you away. The
@@ -29,7 +33,7 @@ below it, so picking a roomy outer container is fine. The entry unit is chosen b
 how often the thing you clicked appears — on a typical listing that rules out both the
 enclosing `<section>` (2 of them) and the label column (one per row but too narrow),
 landing on the entry row itself. If the count found does not line up, the overlay says so
-in red and names both numbers; press **F** to cancel and pick a tighter container.
+in red and names both numbers; press **F** again before doing anything else to discard it, and pick a tighter container.
 
 Use the **buttons**, not the keyboard. Playwright records keystrokes, so tapping the `f`
 key adds a meaningless `press` step to the flow (verification flags it as an advisory so
@@ -243,6 +247,19 @@ Five step kinds, nestable:
 
 Unlike `extract`, a failed `assert` **always** fails the run - see "Assertions" below.
 
+### Waits, timing and optional fields
+
+The toolbar's **Wait** button adds this to the action step recorded just before it:
+
+```jsonc
+"waitFor": { "selector": "ul#results", "state": "visible", "timeoutMs": 30000 }
+```
+
+`state` is `visible` or `hidden` from the toolbar; `changed` can be written by hand. The
+selector is looked up on the whole page. Steps also accept `timeoutMs` (time limit for the
+step) and `pauseMs` (a fixed pause). An `extract` step accepts `"optional": true` when the
+field may be empty in every row without making the data suspect.
+
 ### Checking a hand edit: `validate`
 
 Since `flow.json` is meant to be hand-edited (selector reordering, adding a `tags`
@@ -320,6 +337,9 @@ that field is written as `null` for that row rather than aborting. `play`/`verif
 one row per foreach iteration and write them to `sites/<id>/output.csv` by default
 (`--out <path>` to choose the path/format; `.json` writes a JSON array instead) — only if
 at least one field was tagged anywhere in the flow.
+
+Each secret must also be approved in `~/.omnihop/security.json` (or `--security=<path>`)
+before it is typed anywhere; see "Passwords and other secrets" in the main README.
 
 ### Accumulating rows across runs: `output.mode`
 
