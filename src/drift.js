@@ -9,6 +9,7 @@
 // them was duplication waiting to drift out of sync.
 const fs = require('fs');
 const path = require('path');
+const { writeAtomic, appendLinesAtomic } = require('./files');
 
 const WARNING_DROP_RATIO = 0.5;
 
@@ -73,13 +74,28 @@ async function captureFingerprint(page, flow, stats = {}) {
   };
 }
 
-// A missing or unparseable fingerprint just means "no history yet", not an error.
+// Only a MISSING fingerprint means "no history yet". One that cannot be read or parsed
+// throws: treating it as absent would switch every comparison off and then overwrite it.
 function loadPreviousFingerprint(siteId, sitesDir) {
+  const file = fingerprintPath(siteId, sitesDir);
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(fingerprintPath(siteId, sitesDir), 'utf8'));
-  } catch {
-    return null;
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
   }
+  let parsed;
+  let problem = 'not a JSON object';
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    problem = err.message;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${file} is corrupt (${problem}). Repair it, or delete it to start a new baseline.`);
+  }
+  return parsed;
 }
 
 // The baseline is only advanced by a run that was NOT broken.
@@ -92,12 +108,15 @@ function loadPreviousFingerprint(siteId, sitesDir) {
 //
 // history.jsonl still records every run, broken ones included, so the forensic trail is
 // complete either way.
-function saveFingerprint(siteId, fingerprint, status = 'OK', sitesDir) {
+// `advance: false` holds the baseline for a reason this module does not know about (a run
+// whose DATA is suspect, see quality.js); `dataStatus` records that verdict in history.
+function saveFingerprint(siteId, fingerprint, status = 'OK', sitesDir, { advance = true, dataStatus } = {}) {
   const dir = siteDir(siteId, sitesDir);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(path.join(dir, 'history.jsonl'), `${JSON.stringify({ ...fingerprint, status })}\n`);
-  if (status === 'BROKEN') return false;
-  fs.writeFileSync(fingerprintPath(siteId, sitesDir), JSON.stringify(fingerprint, null, 2));
+  // The data baseline is not part of a run's history, and would grow every line.
+  const { quality, ...observed } = fingerprint;
+  appendLinesAtomic(path.join(dir, 'history.jsonl'), [JSON.stringify({ ...observed, status, dataStatus })]);
+  if (status === 'BROKEN' || !advance) return false;
+  writeAtomic(fingerprintPath(siteId, sitesDir), JSON.stringify(fingerprint, null, 2));
   return true;
 }
 

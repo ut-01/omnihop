@@ -38,6 +38,10 @@ function runsDir(siteDir) {
 //   driftStatus  'OK' | 'WARNING' | 'BROKEN', or null when this run kind doesn't drift-check
 //   driftIssues  drift.classifyDrift()'s issues array, or null
 //   outputPath   the resolved --out path actually written this run, or null
+//   rejectedPath where a failed play's rows were put instead, or null
+//   sidePath     where a --times run differing from the baseline put its rows, or null
+//   error        the message of a run that threw, or null
+//   quality      quality.evaluateQuality()'s result, or null
 function buildRunRecord({
   command,
   siteId,
@@ -48,6 +52,10 @@ function buildRunRecord({
   driftStatus = null,
   driftIssues = null,
   outputPath = null,
+  rejectedPath = null,
+  sidePath = null,
+  error = null,
+  quality = null,
 }) {
   return {
     command,
@@ -66,6 +74,10 @@ function buildRunRecord({
     aborted: stats?.aborted ?? null,
     drift: driftStatus ? { status: driftStatus, issues: driftIssues || [] } : null,
     outputPath,
+    rejectedPath,
+    sidePath,
+    error,
+    quality: quality ? { status: quality.status, issues: quality.issues } : null,
   };
 }
 

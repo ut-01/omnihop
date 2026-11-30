@@ -3,12 +3,13 @@
 // another Node program instead of only driven from argv.
 //
 // This is NOT a thinner cli.js. src/cli.js owns argv parsing, --help text, process.exit
-// and (Phase 6.1) structured run-report writing / --log=json; none of that belongs here.
+// and --log=json; none of that belongs here. Everything around the end of a run (output
+// files, gates, exit code, baseline, run record) lives in src/post-run.js, which both use.
 // What DOES belong here is the orchestration cli.js's command functions do around the
 // underlying modules (config resolution, display/Xvfb setup, output writing, run
 // records) - a library caller needs the exact same plumbing a CLI invocation gets, just
 // supplied via a function argument instead of a parsed flag. So the small handful of
-// helpers below (runFlowOptionsFrom, writeConfiguredOutput, withPage, overrideTimes,
+// helpers below (runFlowOptionsFrom, withPage, overrideTimes,
 // resolveRequiresHeaded) are deliberate, parallel copies of cli.js's own - calling the
 // same src/*.js modules cli.js calls, never cli.js itself. Keep them in sync by hand if
 // cli.js's version of one of them changes; do not import cli.js to avoid the
@@ -22,14 +23,13 @@ const { recordSite, sitePaths: sitePathsFor, countSteps } = require('./src/recor
 const { verifyFlow } = require('./src/verify');
 const { runFlow } = require('./src/interpret');
 const { emitFlow } = require('./src/emit');
-const { toCsv, toJson, readJsonl, appendJsonl, mergeAppendRecords } = require('./src/output');
+const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./src/post-run');
 const drift = require('./src/drift');
 const { probeRequiresHeaded } = require('./src/headless-probe');
 const { setLogFormat, setLogSiteId } = require('./src/log');
-const { buildRunRecord, writeRunRecord } = require('./src/run-record');
-const { CHROMIUM_ARGS, EXIT_CODE } = require('./src/constants');
+const { CHROMIUM_ARGS } = require('./src/constants');
 const { ensureDisplay } = require('./src/display');
-const { loadConfig, resolveOutputPath, resolveOutputFormat, resolveSitesDir } = require('./src/config');
+const { loadConfig, resolveSitesDir } = require('./src/config');
 
 const REPO_ROOT = __dirname;
 
@@ -84,6 +84,10 @@ function configOverridesFrom(options = {}) {
       defaultTimes: options.times ?? options.repeatDefaultTimes,
       maxTimes: options.repeatMaxTimes,
     },
+    quality: {
+      strict: options.qualityStrict,
+      maxRowDropRatio: options.maxRowDropRatio,
+    },
     output: {
       path: options.outputPath ?? options.out,
       format: options.outputFormat,
@@ -116,38 +120,6 @@ function runFlowOptionsFrom(config) {
     repeatMaxTimes: config.repeat.maxTimes,
     chromiumArgs: config.browser.args,
   };
-}
-
-// output.path/format come from config (defaults reproduce sites/<id>/output.csv,
-// extension-sniffed).
-//
-// No `baseDir` override - see cli.js's own writeConfiguredOutput for why: without this,
-// a relative output.path resolved against REPO_ROOT (omnihop's own install
-// directory) instead of config.__meta.rootDir, so a consumer using this as a library
-// from another project got its site's flow.json/fingerprint.json correctly under the
-// resolved sitesDir but its output.csv written into node_modules/omnihop/sites/...
-// Kept in sync by hand with cli.js's identical helper - see this file's header
-// comment. `siteDir` is where output.mode: 'append' keeps sites/<id>/output.records.jsonl,
-// the durable source of truth, deliberately independent of wherever output.path points.
-function writeConfiguredOutput(config, siteId, records, siteDir) {
-  const outPath = resolveOutputPath(config, siteId);
-  const format = resolveOutputFormat(config, outPath);
-
-  if (config.output.mode === 'append') {
-    const jsonlPath = path.join(siteDir, 'output.records.jsonl');
-    const existing = readJsonl(jsonlPath);
-    if ((!records || !records.length) && !existing.length) return null;
-    appendJsonl(jsonlPath, records || []);
-    const merged = mergeAppendRecords(existing, records || [], config.output.dedupeKey);
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, format === 'json' ? toJson(merged) : toCsv(merged));
-    return outPath;
-  }
-
-  if (!records || !records.length) return null;
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, format === 'json' ? toJson(records) : toCsv(records));
-  return outPath;
 }
 
 // A headed launch needs a real X display; see src/display.js and cli.js's identical
@@ -241,6 +213,7 @@ async function record(options = {}) {
       chromiumArgs: config.browser.args,
       sitesDir: resolvedSitesDir,
     });
+    resetBaseline({ siteId, siteDir: paths.dir });
 
     if (!flow.steps.length) {
       return { flow, paths, warnings, verified: false, verify: null, emittedPath: null };
@@ -251,6 +224,7 @@ async function record(options = {}) {
     const verifyResult = await verifyFlow(flow, {
       headless: options.headless ?? false,
       artifactsDir: paths.failures,
+      quality: config.quality,
       ...runFlowOptionsFrom(config),
     });
 
@@ -305,27 +279,17 @@ async function verify(options = {}) {
     ? { dispose: () => {} }
     : await ensureDisplay({ mode: configWithFlow.display.mode, screen: configWithFlow.display.screen });
   try {
-    const result = await verifyFlow(flow, {
+    const output = openOutput({ config: configWithFlow, siteId, siteDir: paths.dir, command: 'verify' });
+    const result = await guardOutput(output, () => verifyFlow(flow, {
       headless: verifyHeadless,
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
+      quality: configWithFlow.quality,
       ...runFlowOptionsFrom(configWithFlow),
-    });
-
-    const outputPath = writeConfiguredOutput(configWithFlow, siteId, result.stats.records, paths.dir);
-    const exitCode = result.ok ? 0 : 1;
-
-    const runRecordPath = writeRunRecord(paths.dir, buildRunRecord({
-      command: 'verify',
-      siteId,
-      startedAt,
-      durationMs: Date.now() - runStart,
-      exitCode,
-      stats: result.stats,
-      outputPath,
+      ...output.runOptions,
     }));
 
-    return { ...result, outputPath, exitCode, runRecordPath };
+    return { ...result, ...finishVerify({ siteId, siteDir: paths.dir, result, output, startedAt, runStart }) };
   } finally {
     displayHandle.dispose();
   }
@@ -359,63 +323,46 @@ async function play(options = {}) {
   // `options.headless` wins when passed explicitly; otherwise default to headless UNLESS
   // this site was auto-detected (or requiresHeaded'd, at record/verify time) as needing
   // headed mode - see src/headless-probe.js.
-  const { stats, fingerprint } = await withPage(options.headless ?? !flow.requiresHeaded, async (page) => {
-    const runStats = await runFlow(flow, { page, artifactsDir: paths.failures, onAssert: options.onAssert, ...runFlowOptionsFrom(configWithFlow) });
+  const output = openOutput({ config: configWithFlow, siteId, siteDir: paths.dir, command: 'play' });
+  const { stats, fingerprint } = await guardOutput(output, () => withPage(options.headless ?? !flow.requiresHeaded, async (page) => {
+    const runStats = await runFlow(flow, {
+      page,
+      artifactsDir: paths.failures,
+      onAssert: options.onAssert,
+      ...runFlowOptionsFrom(configWithFlow),
+      ...output.runOptions,
+    });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }, { display: configWithFlow.display.mode, screen: configWithFlow.display.screen }, configWithFlow.browser.args);
+  }, { display: configWithFlow.display.mode, screen: configWithFlow.display.screen }, configWithFlow.browser.args));
 
-  const outputPath = writeConfiguredOutput(configWithFlow, siteId, stats.records, paths.dir);
-
-  const previous = drift.loadPreviousFingerprint(siteId, resolvedSitesDir);
-  const { status: driftStatus, issues: driftIssues } = drift.classifyDrift(previous, fingerprint);
-  const fingerprintSaved = drift.saveFingerprint(siteId, fingerprint, driftStatus, resolvedSitesDir);
-
-  // Same conditions AND the same distinct codes as cli.js's cmdPlay (Phase 6.3,
-  // src/constants.js#EXIT_CODE), returned as data instead of process.exitCode - a
-  // library consumer branching on `exitCode` should see identical values to a CLI
-  // caller branching on the process's real exit code. Checked in the same priority
-  // order: the first match wins when more than one condition applies at once.
-  const structuralErrors = stats.errors.filter((e) => e.type === 'SELECTOR_UNRESOLVED').length;
-  // assertFailures was missing here until now - cli.js's cmdPlay already checked for it
-  // (EXIT_CODE.ASSERT_FAILED, src/constants.js), but this parallel derivation had fallen
-  // out of sync with it, so a library caller using play() directly saw exitCode: 0 on a
-  // run where an assert step failed. Same priority order as cli.js: first match wins.
-  const assertFailures = stats.errors.filter((e) => e.type === 'ASSERT_FAILED').length;
-  let exitCode = EXIT_CODE.OK;
-  if (driftStatus === 'BROKEN') exitCode = EXIT_CODE.DRIFT_BROKEN;
-  else if (structuralErrors > 0) exitCode = EXIT_CODE.SELECTOR_UNRESOLVED;
-  else if (assertFailures > 0) exitCode = EXIT_CODE.ASSERT_FAILED;
-  else if (stats.aborted) exitCode = EXIT_CODE.ABORTED;
-  else if (stats.actions === 0) exitCode = EXIT_CODE.ZERO_ACTIONS;
-  const ok = exitCode === EXIT_CODE.OK;
-
-  const runRecordPath = writeRunRecord(paths.dir, buildRunRecord({
-    command: 'play',
+  const result = finishPlay({
+    config: configWithFlow,
+    flow,
     siteId,
-    startedAt,
-    durationMs: Date.now() - runStart,
-    exitCode,
-    stats,
-    driftStatus,
-    driftIssues,
-    outputPath,
-  }));
-
-  return {
-    ok,
-    exitCode,
-    wasVerified,
+    sitesDir: resolvedSitesDir,
+    siteDir: paths.dir,
     stats,
     fingerprint,
-    driftStatus,
-    driftIssues,
-    fingerprintSaved,
-    structuralErrors,
-    assertFailures,
-    outputPath,
-    runRecordPath,
-  };
+    times: options.times,
+    output,
+    startedAt,
+    runStart,
+  });
+
+  return { ...result, wasVerified, stats, fingerprint };
+}
+
+// accept({ siteId, sitesDir }) -> approves the latest play() as the new baseline, as
+// `omnihop accept` does. Resolves to { startedAt, exitCode, driftStatus, issues,
+// rejectedPath, outputPath, mergedRows } of the approved run (the last two for append mode,
+// whose rows join the output); rejects when that run left nothing to approve.
+async function accept(options = {}) {
+  const { siteId } = options;
+  if (!siteId) throw new Error('accept() needs { siteId }');
+  const config = loadConfig({ cwd: process.cwd(), cliOverrides: { sitesDir: options.sitesDir } });
+  const sitesDir = resolveSitesDir(config);
+  return acceptBaseline({ siteId, sitesDir, siteDir: sitePathsFor(siteId, sitesDir).dir });
 }
 
 // list({ sitesDir } = {}) -> the array cli.js's cmdList prints, as data. The underlying
@@ -459,4 +406,4 @@ async function loadFlow(siteId, options = {}) {
   return readFlowFile(resolvedSitesDir, siteId);
 }
 
-module.exports = { record, verify, play, list, loadFlow };
+module.exports = { record, verify, play, accept, list, loadFlow };
