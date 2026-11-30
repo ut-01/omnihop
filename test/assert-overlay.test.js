@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 const { MARKER_PREFIX } = require('../src/constants');
 
 const PAGE1_URL = pathToFileURL(path.join(__dirname, 'fixtures', 'paged', 'page1.html')).href;

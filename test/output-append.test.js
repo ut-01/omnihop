@@ -52,16 +52,14 @@ test('output.mode: append accumulates rows in output.records.jsonl and keeps out
   // Per-site flow.config, not a repo-wide omnihop.config.json - keeps this test
   // independent of cwd/config-file discovery, same reasoning test/exit-codes.test.js
   // documents for hand-building flow.json directly. output.path is pinned to an
-  // absolute path under siteDir - by default it resolves against cwd (rootDir),
-  // not --sites-dir, so leaving it at the default would write output.csv outside
-  // the temp dir this test cleans up.
+  // absolute path under siteDir.
   const flow = JSON.parse(fs.readFileSync(path.join(siteDir, 'flow.json'), 'utf8'));
   flow.config = { output: { mode: 'append', dedupeKey: ['Title'], path: path.join(siteDir, 'output.csv') } };
   fs.writeFileSync(path.join(siteDir, 'flow.json'), JSON.stringify(flow, null, 2));
 
   try {
-    execSync(`node ${JSON.stringify(CLI)} verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
-    execSync(`node ${JSON.stringify(CLI)} verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
+    execSync(`node ${JSON.stringify(CLI)} play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
+    execSync(`node ${JSON.stringify(CLI)} play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
 
     const jsonlPath = path.join(siteDir, 'output.records.jsonl');
     const jsonlLines = fs.readFileSync(jsonlPath, 'utf8').trim().split('\n');
@@ -85,8 +83,8 @@ test('output.mode: overwrite (the default) is unaffected - output.csv reflects o
   fs.writeFileSync(path.join(siteDir, 'flow.json'), JSON.stringify(flow, null, 2));
 
   try {
-    execSync(`node ${JSON.stringify(CLI)} verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
-    execSync(`node ${JSON.stringify(CLI)} verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
+    execSync(`node ${JSON.stringify(CLI)} play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
+    execSync(`node ${JSON.stringify(CLI)} play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, { stdio: 'pipe' });
 
     assert.strictEqual(fs.existsSync(path.join(siteDir, 'output.records.jsonl')), false, 'no JSONL history in overwrite mode');
     const csvRows = readCsvRows(path.join(siteDir, 'output.csv'));

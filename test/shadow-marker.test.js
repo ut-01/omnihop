@@ -23,7 +23,7 @@ const { pathToFileURL } = require('node:url');
 
 const { chromium } = require('playwright');
 
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 const { parseMarker, isOverlayAction, nameFilterValue } = require('../src/generalize');
 const { MARKER_PREFIX, CHROMIUM_ARGS } = require('../src/constants');
 

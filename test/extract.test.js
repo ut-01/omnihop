@@ -13,7 +13,7 @@ const { chromium } = require('playwright');
 const { buildFlow } = require('../src/ir');
 const { runFlow } = require('../src/interpret');
 const { verifyFlow, auditShape } = require('../src/verify');
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 const { writeOutput, toCsv, toJson, collectColumns } = require('../src/output');
 const { MARKER_PREFIX } = require('../src/constants');
 

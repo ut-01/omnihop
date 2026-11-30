@@ -13,7 +13,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 
-const { recordSite, sitePaths } = require('../src/record');
+const { recordSite, sitePaths } = require('./helpers/temp-sites');
 const { verifyFlow } = require('../src/verify');
 
 const FLUSH_URL = pathToFileURL(path.join(__dirname, 'fixtures', 'flush', 'index.html')).href;

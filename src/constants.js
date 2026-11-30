@@ -34,7 +34,8 @@ const EXIT_CODE = {
   OK: 0,
   DRIFT_BROKEN: 10, // drift.classifyDrift() returned BROKEN
   SELECTOR_UNRESOLVED: 11, // >=1 step error was type SELECTOR_UNRESOLVED - the site changed
-  ABORTED: 13, // a fatal error stopped the run before it reached the end of the flow
+  ABORTED: 13, // a fatal error stopped the run before it reached the end of the flow, or
+  // a step failed with an error that has no code of its own (the generic fallback)
   ZERO_ACTIONS: 12, // the run completed but performed zero actions - almost always a
   // sign the flow no longer matches the page, just without a specific SELECTOR_UNRESOLVED
   // to point at (e.g. every step's candidates.resolve() timed out silently).
@@ -43,7 +44,9 @@ const EXIT_CODE = {
   // from SELECTOR_UNRESOLVED (an action's own target vanished - the site's shape changed)
   // and DRIFT_BROKEN (the watched selectors themselves stopped matching): this is "the
   // site still looks the same, but the data looks wrong". Checked in priority just after
-  // SELECTOR_UNRESOLVED and before ABORTED - see cli.js's cmdPlay.
+  // SELECTOR_UNRESOLVED and before ABORTED - see post-run.js's finishPlay.
+  DATA_SUSPECT: 15, // a data quality gate failed (quality.js): a field read empty, or rows
+  // dropped sharply. Priority: after ASSERT_FAILED and before ABORTED.
 };
 
 module.exports = {

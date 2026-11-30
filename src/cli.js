@@ -9,14 +9,14 @@ const { recordSite, sitePaths: recordSitePaths, countSteps } = require('./record
 const { verifyFlow } = require('./verify');
 const { runFlow } = require('./interpret');
 const { emitFlow } = require('./emit');
-const { writeOutput, toCsv, toJson, readJsonl, appendJsonl, mergeAppendRecords } = require('./output');
+const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./post-run');
 const drift = require('./drift');
 const { probeRequiresHeaded } = require('./headless-probe');
 const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = require('./log');
-const { buildRunRecord, writeRunRecord, runsDir } = require('./run-record');
+const { runsDir } = require('./run-record');
 const { CHROMIUM_ARGS, EXIT_CODE } = require('./constants');
 const { ensureDisplay } = require('./display');
-const { loadConfig, resolveOutputPath, resolveOutputFormat, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
+const { loadConfig, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
 const { findSecretRefs } = require('./secrets');
 const { validateFlow } = require('./flow-validate');
 // index.js's play() - the same orchestration `play --id=<id>` runs (config resolution,
@@ -28,21 +28,34 @@ const { validateFlow } = require('./flow-validate');
 const { play: playSite } = require('../index');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const COMMANDS = ['record', 'play', 'verify', 'emit', 'list', 'init', 'run', 'config', 'tag', 'validate'];
+const COMMANDS = ['record', 'play', 'verify', 'emit', 'list', 'init', 'run', 'config', 'tag', 'validate', 'accept'];
 
 function usage() {
   console.log(`omnihop - record a web flow once, replay it every day.
 
 Usage: node src/cli.js <command> [options]
 
-  record --id <id> --url <url>   Record a flow. Use the R/F buttons in the browser to
-                                 mark loops, then close the window. The recording is
-                                 replayed immediately to verify it.
+  record --id <id> --url <url>   Record a flow. Mark loops with the browser buttons
+                                 "Repeat pages" and "For each item", then close the
+                                 window. The recording is replayed immediately to
+                                 verify it.
   play   --id <id>               Replay from the configured sites directory. Exits
                                  non-zero with a distinct code: 10 drift BROKEN, 11 a
                                  selector could not resolve, 12 zero actions ran, 13
-                                 aborted mid-run. See README's "Exit codes" section.
+                                 aborted mid-run or another step failed, 14 an assert
+                                 failed, 15 the extracted data looks wrong. 1 means the
+                                 run could not start or crashed. Rows reach the output
+                                 file only from a run that exits 0; otherwise they go to
+                                 <name>.rejected.<time>.<ext>. With a --times the
+                                 baseline was not made with, they go to
+                                 <name>.times-<n>.<ext>.
   verify --id <id>               Replay and report, without updating the fingerprint.
+                                 Sets flow.json's "verified". Rows go to
+                                 <name>.verify.<ext>, never the real output.
+  accept --id <id>               Approve the latest play as the new baseline, when the
+                                 site really did change (exit 10 or 15, or a --times
+                                 side file). In append mode its rows join the output. A
+                                 run that aborted or had failed steps cannot be approved.
   emit   --id <id>               Write a readable .js view of the flow (debug only).
   validate --id <id>             Static structural check of flow.json's steps - no
                                  browser, no network. Fast sanity check after a hand edit.
@@ -86,7 +99,7 @@ Options:
                                  config.repeat.maxTimes (default 50) - raise it in
                                  omnihop.config.json if you really mean more.
   --out <path>                   play/verify only. Where to write extracted rows (CSV or
-                                 JSON by extension). Default sites/<id>/output.csv.
+                                 JSON by extension). Default <sites-dir>/<id>/output.csv.
                                  Written only if the flow tags at least one field.
   --sites-dir <path>             Where per-site recordings live. Default ./sites.
   --force                        init only. Overwrite an existing omnihop.config.json
@@ -187,17 +200,6 @@ function runFlowOptionsFrom(config) {
   };
 }
 
-// Where the default (non-append) output mode should stream rows to AS THE RUN
-// HAPPENS, rather than buffering every row and writing once at the end - see
-// interpret.js's chunkWriter. Append mode is deliberately left out: its dedupe merge
-// (writeConfiguredOutput, below) needs the complete picture of this run's records
-// alongside the prior JSONL history, so it keeps writing in one shot at the end.
-function streamingOutputOptionsFrom(config, siteId) {
-  if (config.output.mode === 'append') return {};
-  const outputPath = resolveOutputPath(config, siteId);
-  return { outputPath, outputFormat: resolveOutputFormat(config, outputPath) };
-}
-
 // Build site paths (flow.json, actions, failures dir) for a given sites directory.
 // This wraps record.js's sitePaths but uses a resolved sitesDir from config instead of
 // the hardcoded REPO_ROOT/sites.
@@ -209,59 +211,6 @@ function sitePaths(siteId, sitesDir) {
     actions: path.join(dir, 'last-recording.actions.json'),
     failures: path.join(dir, 'failures'),
   };
-}
-
-// output.path/format come from config (defaults reproduce today's sites/<id>/output.csv,
-// extension-sniffed). writeOutput() only looks at the path's extension, so an explicit
-// output.format override (rather than 'auto') is applied by writing directly instead.
-//
-// No `baseDir` override here - deliberately, matching resolveSitesDir's own call below,
-// which also passes none. Without this, a relative output.path always resolved against
-// REPO_ROOT (this package's own install directory) instead of config.__meta.rootDir (the
-// directory a discovered omnihop.config.json lives in, or cwd) - the same bug
-// resolveSitesDir was already immune to. A --sites-dir pointed outside the repo, or this
-// package used as a library from another project, silently wrote output.csv under
-// REPO_ROOT/sites/<id>/ while flow.json/fingerprint.json/failures/ all correctly landed
-// under the resolved sitesDir - splitting one run's artifacts across two unrelated
-// directory trees. In the common case (no config file, invoked from the repo root),
-// process.cwd() === REPO_ROOT, so this produces byte-identical paths to before.
-// `siteDir` (sitePaths(...).dir) is where output.mode: 'append' keeps its durable
-// source of truth, sites/<id>/output.records.jsonl - deliberately NOT wherever
-// output.path/`--out` points, since that can be redirected anywhere while the JSONL
-// history must stay a stable per-site artifact (same directory as flow.json,
-// fingerprint.json, history.jsonl).
-// `streamed` is true once the caller already passed streamingOutputOptionsFrom()'s
-// outputPath/outputFormat into runFlow/verifyFlow - in that case interpret.js's
-// chunkWriter already wrote the file progressively during the run, and re-building
-// it here from the fully-buffered `records` would just redo that work (harmlessly -
-// the content would be identical - but it's exactly the "hold everything, write
-// once" pattern this was meant to avoid). Append mode is never streamed: its dedupe
-// merge needs `records` (this run's rows) alongside the prior JSONL history anyway.
-function writeConfiguredOutput(config, siteId, records, siteDir, streamed = false) {
-  const outPath = resolveOutputPath(config, siteId);
-  const format = resolveOutputFormat(config, outPath);
-
-  if (config.output.mode === 'append') {
-    // Append mode still writes nothing on a run that produced zero rows AND has no
-    // prior history - matching overwrite mode's "an untagged flow writes no file"
-    // rule - but once a JSONL history exists, output.path must keep reflecting it
-    // even on a run with no new rows.
-    const jsonlPath = path.join(siteDir, 'output.records.jsonl');
-    const existing = readJsonl(jsonlPath);
-    if ((!records || !records.length) && !existing.length) return null;
-    appendJsonl(jsonlPath, records || []);
-    const merged = mergeAppendRecords(existing, records || [], config.output.dedupeKey);
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, format === 'json' ? toJson(merged) : toCsv(merged));
-    return outPath;
-  }
-
-  if (!records || !records.length) return null;
-  if (!streamed) {
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, format === 'json' ? toJson(records) : toCsv(records));
-  }
-  return outPath;
 }
 
 // A headed launch needs a real X display. On a normal desktop DISPLAY is already set
@@ -330,6 +279,7 @@ async function cmdRecord(args) {
       chromiumArgs: config.browser.args,
       sitesDir: resolvedSitesDir,
     });
+    resetBaseline({ siteId: args.id, siteDir: paths.dir });
     if (!flow.steps.length) process.exitCode = 1;
     if (!flow.steps.length) return;
 
@@ -340,6 +290,7 @@ async function cmdRecord(args) {
     const { ok } = await verifyFlow(flow, {
       headless: args.headless ?? false,
       artifactsDir: paths.failures,
+      quality: config.quality,
       ...runFlowOptionsFrom(config),
     });
 
@@ -388,28 +339,24 @@ async function cmdVerify(args) {
     ? { dispose: () => {} }
     : await ensureDisplay({ mode: configWithCliArgs.display.mode, screen: configWithCliArgs.display.screen });
   try {
-    const { ok, stats } = await verifyFlow(flow, {
+    const siteDir = sitePaths(args.id, resolvedSitesDir).dir;
+    const output = openOutput({ config: configWithCliArgs, siteId: args.id, siteDir, command: 'verify' });
+    const result = await guardOutput(output, () => verifyFlow(flow, {
       headless: verifyHeadless,
       artifactsDir: sitePaths(args.id, resolvedSitesDir).failures,
+      quality: configWithCliArgs.quality,
       ...runFlowOptionsFrom(configWithCliArgs),
-      ...streamingOutputOptionsFrom(configWithCliArgs, args.id),
-    });
+      ...output.runOptions,
+    }));
+    const { stats } = result;
 
-    const written = writeConfiguredOutput(configWithCliArgs, args.id, stats.records, sitePaths(args.id, resolvedSitesDir).dir, true);
+    const { outputPath: written, exitCode } = finishVerify({ siteId: args.id, siteDir, result, output, startedAt, runStart });
+    // verifyFlow() prints its own report; a list that matched nothing never reached it.
+    if (stats.emptyList) logError(`NOT VERIFIED: ${stats.emptyList}`);
     if (written) logInfo(`wrote ${stats.records.length} row(s) to ${path.relative(process.cwd(), written)}`, { event: EVENT.OUTPUT_WRITTEN, path: written });
     if (stats.emptyRecordsSkipped) logInfo(`skipped ${stats.emptyRecordsSkipped} fully-empty row(s) (rows with at least one field are kept)`);
 
-    if (!ok) process.exitCode = 1;
-
-    writeRunRecord(sitePaths(args.id, resolvedSitesDir).dir, buildRunRecord({
-      command: 'verify',
-      siteId: args.id,
-      startedAt,
-      durationMs: Date.now() - runStart,
-      exitCode: process.exitCode || 0,
-      stats,
-      outputPath: written,
-    }));
+    if (exitCode) process.exitCode = exitCode;
   } finally {
     displayHandle.dispose();
   }
@@ -434,78 +381,86 @@ async function cmdPlay(args) {
   // `--headless` on the CLI still wins when passed explicitly; otherwise default to
   // headless UNLESS this site was auto-detected (or --requires-headed'd, at record/verify
   // time) as needing headed mode - see headless-probe.js.
-  const { stats, fingerprint } = await withPage(args.headless ?? !flow.requiresHeaded, async (page) => {
+  const output = openOutput({ config: configWithCliArgs, siteId: args.id, siteDir: paths.dir, command: 'play' });
+  const { stats, fingerprint } = await guardOutput(output, () => withPage(args.headless ?? !flow.requiresHeaded, async (page) => {
     const runStats = await runFlow(flow, {
       page,
       artifactsDir: paths.failures,
       ...runFlowOptionsFrom(configWithCliArgs),
-      ...streamingOutputOptionsFrom(configWithCliArgs, args.id),
+      ...output.runOptions,
     });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }, { display: configWithCliArgs.display.mode, screen: configWithCliArgs.display.screen }, configWithCliArgs.browser.args);
+  }, { display: configWithCliArgs.display.mode, screen: configWithCliArgs.display.screen }, configWithCliArgs.browser.args));
 
   logInfo(`done: ${stats.actions} action(s), ${stats.repeatIterations} repeat iteration(s), ${stats.foreachIterations} item(s)`, { event: EVENT.PLAY_COMPLETED });
   for (const f of stats.fallbacks) logWarn(`${f.path} ${f.message}`, { event: EVENT.STEP_FALLBACK, path: f.path });
   for (const w of stats.warnings) logWarn(`${w.path} ${w.type}: ${w.message}`, { event: EVENT.STEP_WARNING, path: w.path });
   for (const e of stats.errors) logError(`${e.path} ${e.type}: ${e.message}`, { event: EVENT.STEP_FAILED, path: e.path });
 
-  const written = writeConfiguredOutput(configWithCliArgs, args.id, stats.records, paths.dir, true);
-  if (written) logInfo(`wrote ${stats.records.length} row(s) to ${path.relative(process.cwd(), written)}`, { event: EVENT.OUTPUT_WRITTEN, path: written });
+  const result = finishPlay({
+    config: configWithCliArgs,
+    flow,
+    siteId: args.id,
+    sitesDir: resolvedSitesDir,
+    siteDir: paths.dir,
+    stats,
+    fingerprint,
+    times: args.times,
+    output,
+    startedAt,
+    runStart,
+  });
+  reportPlay(result, stats, fingerprint, args.id);
+  process.exitCode = result.exitCode;
+}
+
+// What post-run.js decided, narrated for a person (or --log=json).
+function reportPlay(result, stats, fingerprint, siteId) {
+  const { outputPath, rejectedPath, sidePath, quality, driftStatus, driftIssues } = result;
+  const rel = (file) => path.relative(process.cwd(), file);
+
   if (stats.emptyRecordsSkipped) logInfo(`skipped ${stats.emptyRecordsSkipped} fully-empty row(s) (rows with at least one field are kept)`);
 
-  const previous = drift.loadPreviousFingerprint(args.id, resolvedSitesDir);
-  const { status, issues } = drift.classifyDrift(previous, fingerprint);
+  for (const issue of quality.issues) {
+    const log = issue.severity === 'FAIL' && quality.gate ? logError : logWarn;
+    log(`data quality [${issue.severity}] ${issue.message}`, { event: EVENT.DATA_QUALITY });
+  }
 
-  if (status === 'OK') {
+  // null: the run ended before there was a page state to compare.
+  if (driftStatus === 'OK') {
     logInfo(`drift check: OK ${JSON.stringify(fingerprint.selectorCounts)}`, { event: EVENT.DRIFT_OK });
+  } else if (driftStatus) {
+    const log = driftStatus === 'BROKEN' ? logError : logWarn;
+    log(`drift check: ${driftStatus}`, { event: EVENT.DRIFT_DETECTED });
+    for (const issue of driftIssues) log(`  [${issue.severity}] ${issue.reason}`, { event: EVENT.DRIFT_DETECTED });
+  }
+
+  // Why, then where the rows went.
+  if (!result.ok) logError(`run failed (exit ${result.exitCode}): ${result.reasons.join('; ')}`);
+  if (outputPath) logInfo(`wrote ${stats.records.length} row(s) to ${rel(outputPath)}`, { event: EVENT.OUTPUT_WRITTEN, path: outputPath });
+  if (rejectedPath) logWarn(`${stats.records.length} row(s) written to ${rel(rejectedPath)}; the real output was left untouched`, { event: EVENT.OUTPUT_WRITTEN, path: rejectedPath });
+  if (sidePath) logWarn(`${result.timesNote}: ${stats.records.length} row(s) written to ${rel(sidePath)}; the real output was left untouched`, { event: EVENT.OUTPUT_WRITTEN, path: sidePath });
+  if (result.acceptable) {
+    logWarn(`the baseline was not advanced; if this result is correct, approve it with \`accept --id ${siteId}\``);
+  }
+}
+
+// accept --id=<id> - approve the latest play as the new baseline, for when the site really
+// did change (fewer rows, a field that is gone for good).
+function cmdAccept(args) {
+  const config = loadConfig({ cwd: process.cwd(), cliOverrides: { sitesDir: args.sitesDir, log: { format: args.log } } });
+  setLogFormat(config.log.format);
+  const sitesDir = resolveSitesDir(config);
+  const run = acceptBaseline({ siteId: args.id, sitesDir, siteDir: sitePaths(args.id, sitesDir).dir });
+  logInfo(`accepted the run of ${run.startedAt} (exit ${run.exitCode}) as the new baseline for ${args.id}`);
+  for (const issue of run.issues) logInfo(`  approved: ${issue}`);
+  if (run.outputPath) {
+    logInfo(`merged ${run.mergedRows} row(s) into the history and ${path.relative(process.cwd(), run.outputPath)}`);
   } else {
-    const log = status === 'BROKEN' ? logError : logWarn;
-    log(`drift check: ${status}`, { event: EVENT.DRIFT_DETECTED });
-    for (const issue of issues) log(`  [${issue.severity}] ${issue.reason}`, { event: EVENT.DRIFT_DETECTED });
+    if (run.rejectedPath) logInfo(`that run's rows stay in ${path.relative(process.cwd(), run.rejectedPath)}`);
+    logInfo('the output file is unchanged; the next passing play publishes.');
   }
-
-  if (!drift.saveFingerprint(args.id, fingerprint, status, resolvedSitesDir)) {
-    logWarn('keeping the previous fingerprint as the baseline so this stays BROKEN until it is fixed');
-  }
-
-  // A selector that resolved to nothing means the site changed - structural, and always
-  // worth a non-zero exit even on the very first run, when there is no baseline to
-  // compare against. Other step failures may be transient and do not fail the run on
-  // their own.
-  const structural = stats.errors.filter((e) => e.type === 'SELECTOR_UNRESOLVED').length;
-  if (structural) logError(`${structural} step(s) could not resolve any selector candidate`);
-
-  // An assert step failing means the page rendered and its own selectors resolved fine,
-  // but the data/state didn't match what the flow expects - distinct from `structural`
-  // above (an action's target vanished) and from drift (a watched selector's shape
-  // changed).
-  const assertFailures = stats.errors.filter((e) => e.type === 'ASSERT_FAILED').length;
-  if (assertFailures) logError(`${assertFailures} assertion(s) failed`);
-
-  // Distinct, documented exit codes (Phase 6.3, src/constants.js#EXIT_CODE) so an
-  // unattended caller can branch on WHY a run failed without parsing stdout. Checked in
-  // the same priority order CLAUDE.md's contract lists them in - the first match wins.
-  if (status === 'BROKEN') process.exitCode = EXIT_CODE.DRIFT_BROKEN;
-  else if (structural > 0) process.exitCode = EXIT_CODE.SELECTOR_UNRESOLVED;
-  else if (assertFailures > 0) process.exitCode = EXIT_CODE.ASSERT_FAILED;
-  else if (stats.aborted) process.exitCode = EXIT_CODE.ABORTED;
-  else if (stats.actions === 0) process.exitCode = EXIT_CODE.ZERO_ACTIONS;
-
-  // Mandatory per Phase 6.1: one sites/<id>/runs/<iso>.json per `play` run, so a cloud
-  // agent can read what happened without scraping stdout. Never allowed to become a new
-  // failure mode itself - writeRunRecord() degrades to a warning on its own.
-  writeRunRecord(paths.dir, buildRunRecord({
-    command: 'play',
-    siteId: args.id,
-    startedAt,
-    durationMs: Date.now() - runStart,
-    exitCode: process.exitCode || 0,
-    stats,
-    driftStatus: status,
-    driftIssues: issues,
-    outputPath: written,
-  }));
 }
 
 function cmdEmit(args) {
@@ -535,7 +490,9 @@ function lastRunSummary(siteDir) {
   try {
     const record = JSON.parse(fs.readFileSync(path.join(dir, files[files.length - 1]), 'utf8'));
     const when = record.startedAt ? record.startedAt.slice(0, 19).replace('T', ' ') : '?';
-    const outcome = record.drift?.status || (record.exitCode === 0 ? 'ok' : `exit ${record.exitCode}`);
+    const outcome = record.exitCode === EXIT_CODE.DATA_SUSPECT
+      ? 'DATA SUSPECT'
+      : record.drift?.status || (record.exitCode === 0 ? 'ok' : `exit ${record.exitCode}`);
     return `${outcome} @ ${when}`;
   } catch {
     return 'unreadable run record';
@@ -699,7 +656,8 @@ function describeExitCode(exitCode) {
     case EXIT_CODE.DRIFT_BROKEN: return 'drift BROKEN';
     case EXIT_CODE.SELECTOR_UNRESOLVED: return 'selector unresolved';
     case EXIT_CODE.ASSERT_FAILED: return 'assertion failed';
-    case EXIT_CODE.ABORTED: return 'aborted mid-run';
+    case EXIT_CODE.DATA_SUSPECT: return 'data suspect';
+    case EXIT_CODE.ABORTED: return 'aborted or a step failed';
     case EXIT_CODE.ZERO_ACTIONS: return 'zero actions ran';
     default: return exitCode === EXIT_CODE.OK ? null : `exit code ${exitCode}`;
   }
@@ -714,9 +672,10 @@ function describeExitCode(exitCode) {
 async function runOneSiteForBatch(siteId, args) {
   try {
     const result = await playSite(playOptionsForRunAll(siteId, args));
-    return { siteId, exitCode: result.exitCode, ok: result.ok, error: null };
+    const { exitCode, ok, reasons, rejectedPath, sidePath, timesNote } = result;
+    return { siteId, exitCode, ok, error: null, reasons: sidePath ? [timesNote] : reasons, rowsPath: rejectedPath || sidePath };
   } catch (err) {
-    return { siteId, exitCode: 1, ok: false, error: err.message };
+    return { siteId, exitCode: 1, ok: false, error: err.message, reasons: [], rowsPath: err.rejectedPath };
   }
 }
 
@@ -775,7 +734,9 @@ async function cmdRun(args) {
   for (const r of results) {
     if (r.exitCode === 0) succeeded++;
     const reason = r.error || describeExitCode(r.exitCode);
-    const line = `${r.siteId}: exit=${r.exitCode}${reason ? ` (${reason})` : ''}`;
+    const detail = r.reasons.length ? ` ${r.reasons.join('; ')}` : '';
+    const rows = r.rowsPath ? `; rows in ${path.relative(process.cwd(), r.rowsPath)}` : '';
+    const line = `${r.siteId}: exit=${r.exitCode}${reason ? ` (${reason})` : ''}${detail}${rows}`;
     const meta = { event: EVENT.RUN_SITE_COMPLETED, siteId: r.siteId, exitCode: r.exitCode };
     if (r.exitCode === 0) logInfo(line, meta);
     else logError(line, meta);
@@ -944,6 +905,15 @@ function buildExampleConfigWithComments() {
     "probeMs": ${JSON.stringify(def.timeouts.probeMs)}
   },
 
+  "quality": {
+    // true (default): a data quality failure fails the run - play exits 15 and does not
+    // publish its rows, verify reports NOT VERIFIED. false: report only.
+    "strict": ${JSON.stringify(def.quality.strict)},
+
+    // Largest tolerated drop in row count against the last good run, from 0 to 1.
+    "maxRowDropRatio": ${JSON.stringify(def.quality.maxRowDropRatio)}
+  },
+
   "repeat": {
     // Default iteration count for repeat blocks that don't specify their own 'times'.
     "defaultTimes": ${JSON.stringify(def.repeat.defaultTimes)},
@@ -954,8 +924,9 @@ function buildExampleConfigWithComments() {
   },
 
   "output": {
-    // Template path for output files. {id} is substituted with the site id.
-    // Default sites/{id}/output.csv reproduces today's behavior.
+    // Template path for output files. {id} is substituted with the site id. Left at the
+    // default, output goes to <sitesDir>/{id}/output.csv; any other value resolves
+    // against this file's directory.
     "path": ${JSON.stringify(def.output.path)},
 
     // Output format: 'auto' (extension-based), 'csv', or 'json'.
@@ -1080,9 +1051,13 @@ async function main() {
   if (command === 'config') return cmdConfig(args);
   if (command === 'tag') return cmdTag(args);
   if (command === 'validate') return cmdValidate(args);
+  if (command === 'accept') return cmdAccept(args);
 }
 
 main().catch((err) => {
   logError(err.message);
+  if (err.rejectedPath) {
+    logError(`rows collected before the failure are in ${path.relative(process.cwd(), err.rejectedPath)}; the real output was left untouched`);
+  }
   process.exit(1);
 });

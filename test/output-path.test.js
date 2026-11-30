@@ -1,5 +1,5 @@
-// output-path.test.js - regression test for a bug found during review: writeConfiguredOutput()
-// in both cli.js and index.js hardcoded { baseDir: REPO_ROOT } when calling
+// output-path.test.js - regression test for a bug found during review: the output writer
+// in both cli.js and index.js (now src/post-run.js) hardcoded { baseDir: REPO_ROOT } when calling
 // resolveOutputPath(), so a relative output.path (the default is "sites/{id}/output.csv")
 // always resolved against omnihop's OWN install directory instead of
 // config.__meta.rootDir (cwd, or a discovered omnihop.config.json's directory) - the
@@ -60,10 +60,10 @@ test('verify, invoked from another project\'s directory, writes output.csv relat
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
-    const expectedOutPath = path.join(siteDir, 'output.csv');
+    const expectedOutPath = path.join(siteDir, 'output.verify.csv');
     assert.ok(
       fs.existsSync(expectedOutPath),
-      `expected output.csv next to the flow it came from, at ${expectedOutPath}`
+      `expected verify's output next to the flow it came from, at ${expectedOutPath}`
     );
     const csv = fs.readFileSync(expectedOutPath, 'utf8');
     assert.match(csv, /Title/);
@@ -100,7 +100,7 @@ test("index.js's verify(), called with process.cwd() set to another project's di
     const { verify } = require('../index');
     const result = await verify({ siteId, headless: true });
 
-    const expectedOutPath = path.join(siteDir, 'output.csv');
+    const expectedOutPath = path.join(siteDir, 'output.verify.csv');
     assert.ok(fs.existsSync(expectedOutPath));
     // realpathSync on both sides: macOS resolves os.tmpdir() through a /tmp -> /private/tmp
     // symlink inconsistently between mkdtempSync's return value and process.chdir()'s

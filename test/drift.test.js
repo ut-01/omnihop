@@ -8,8 +8,10 @@ const path = require('node:path');
 const drift = require('../src/drift');
 const { driftSelectorsFor, classifyDrift, saveFingerprint, loadPreviousFingerprint } = drift;
 
+const { sitesDir } = require('./helpers/temp-sites');
+
 const SITE_ID = '_test_drift';
-const siteDir = path.resolve(__dirname, '..', 'sites', SITE_ID);
+const siteDir = path.join(sitesDir, SITE_ID);
 
 test.after(() => fs.rmSync(siteDir, { recursive: true, force: true }));
 
@@ -57,18 +59,18 @@ test('a BROKEN run does not poison the baseline', () => {
   fs.rmSync(siteDir, { recursive: true, force: true });
 
   const good = { siteId: SITE_ID, selectorCounts: { items: 20 }, foreachIterations: 20 };
-  assert.strictEqual(saveFingerprint(SITE_ID, good, 'OK'), true);
-  assert.deepStrictEqual(loadPreviousFingerprint(SITE_ID).selectorCounts, { items: 20 });
+  assert.strictEqual(saveFingerprint(SITE_ID, good, 'OK', sitesDir), true);
+  assert.deepStrictEqual(loadPreviousFingerprint(SITE_ID, sitesDir).selectorCounts, { items: 20 });
 
   const broken = { siteId: SITE_ID, selectorCounts: { items: 0 }, foreachIterations: 0 };
-  assert.strictEqual(saveFingerprint(SITE_ID, broken, 'BROKEN'), false, 'should refuse to advance the baseline');
+  assert.strictEqual(saveFingerprint(SITE_ID, broken, 'BROKEN', sitesDir), false, 'should refuse to advance the baseline');
   assert.deepStrictEqual(
-    loadPreviousFingerprint(SITE_ID).selectorCounts, { items: 20 },
+    loadPreviousFingerprint(SITE_ID, sitesDir).selectorCounts, { items: 20 },
     'the last known good fingerprint must survive a broken run'
   );
 
   // So the NEXT run is still judged against the good baseline and stays BROKEN.
-  assert.strictEqual(classifyDrift(loadPreviousFingerprint(SITE_ID), broken).status, 'BROKEN');
+  assert.strictEqual(classifyDrift(loadPreviousFingerprint(SITE_ID, sitesDir), broken).status, 'BROKEN');
 
   // Every run is still recorded for forensics, broken ones included.
   const history = fs.readFileSync(path.join(siteDir, 'history.jsonl'), 'utf8').trim().split('\n');
