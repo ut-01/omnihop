@@ -48,6 +48,11 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
       const list = isItem ? step.relativeSelectors : step.selectors;
       const primary = list?.[0];
 
+      if (step.waitFor) {
+        const { state, selector, timeoutMs } = step.waitFor;
+        lines.push(`${pad}// once this step is done, wait for ${q(selector)} to be ${state} (timeout ${timeoutMs ?? 'default'} ms)`);
+      }
+
       // The detail page is opened in its own tab so the list is never navigated away.
       if (step.opensDetail) {
         const link = primary === '' ? itemVar : `${itemVar}.locator(${q(primary)})`;
