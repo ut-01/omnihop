@@ -80,6 +80,21 @@ module.exports = {
   // must change before the next repeat iteration") before warning and carrying on.
   SETTLE_TIMEOUT_MS: 10000,
 
+  // How long a page (after an action) or a list (before it is read) must hold still to
+  // count as finished.
+  QUIET_MS: 500,
+
+  // How soon after an action a request or DOM change must show up for replay to wait for
+  // it. An action that does nothing observable costs only this much.
+  ACTIVITY_GRACE_MS: 100,
+
+  // How long an extract waits for a blank field to fill in - paid once per field per list,
+  // so a column that is legitimately empty does not cost this on every row.
+  FIELD_WAIT_MS: 2000,
+
+  // The values a step's waitFor.state may take.
+  WAIT_FOR_STATES: ['visible', 'hidden', 'changed'],
+
   // How long the "curl equivalent" plain-HTTP probe (src/headless-probe.js) waits for a
   // response before treating the site as bot-protected. Kept well under a typical CI/cron
   // job's own timeout, since this runs once per record/verify, not per item.

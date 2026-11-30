@@ -177,6 +177,9 @@ function runFlowOptionsFrom(config) {
   return {
     resolveWaitMs: config.timeouts.resolveWaitMs,
     settleTimeoutMs: config.timeouts.settleMs,
+    quietMs: config.timeouts.quietMs,
+    minDelayMs: config.delays.minMs,
+    maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
     repeatMaxTimes: config.repeat.maxTimes,
     // browser.args is EXTRA args appended to constants.js's CHROMIUM_ARGS (see
@@ -941,7 +944,16 @@ function buildExampleConfigWithComments() {
     "settleMs": ${JSON.stringify(def.timeouts.settleMs)},
 
     // Headless probe timeout - how long to wait for the probe to complete (ms).
-    "probeMs": ${JSON.stringify(def.timeouts.probeMs)}
+    "probeMs": ${JSON.stringify(def.timeouts.probeMs)},
+
+    // How long a page (after an action) or a list (before it is read) must hold still (ms).
+    "quietMs": ${JSON.stringify(def.timeouts.quietMs)}
+  },
+
+  "delays": {
+    // Random pause after each real page load, to stay polite to the site (ms).
+    "minMs": ${JSON.stringify(def.delays.minMs)},
+    "maxMs": ${JSON.stringify(def.delays.maxMs)}
   },
 
   "repeat": {

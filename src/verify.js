@@ -114,6 +114,7 @@ async function verifyFlow(flow, options = {}) {
     // Pass-through only - undefined when the caller (e.g. existing tests) doesn't know
     // about config.js, so runFlow's own ?? fallbacks to constants.js apply unchanged.
     settleTimeoutMs: options.settleTimeoutMs,
+    quietMs: options.quietMs,
     repeatDefaultTimes: options.repeatDefaultTimes,
     repeatMaxTimes: options.repeatMaxTimes,
     // Also pass-through only - set by cli.js (streamingOutputOptionsFrom) for the

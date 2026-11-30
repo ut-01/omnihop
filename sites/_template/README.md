@@ -214,7 +214,7 @@ Five step kinds, nestable:
 { "kind": "repeat",
   "times": 5,                        // hard cap
   "untilGone": "<selector>",         // stop once this is missing/disabled
-  "settle": { "selector": "..." },   // this content must change before the next iteration
+  "settle": { "selector": "...", "timeoutMs": 10000 }, // see "How a repeat knows the page turned"
   "body": [ ... ] }
 
 { "kind": "foreach",
@@ -242,6 +242,59 @@ Five step kinds, nestable:
 ```
 
 Unlike `extract`, a failed `assert` **always** fails the run - see "Assertions" below.
+
+### Waiting
+
+Replay waits on its own, with no keys needed:
+
+- **After every action** until no new xhr/fetch/page request is pending and the number of
+  elements has held for `timeouts.quietMs` (default 500). An action with no observable
+  effect costs about 100ms. The wait is bounded by `timeouts.settleMs`; running out only
+  warns (`quiet-timeout`), and later iterations of that step then wait only briefly.
+- **Before reading a list** until its row count and extracted values hold still (or the
+  count alone, three times as long, for live data) and it is not just blank or
+  "Loading..." rows. Running out warns (`list-unsteady`).
+- **Before reading a field** briefly (up to 2s) for blank text to fill in - once per field
+  per list, so a legitimately empty column is cheap.
+
+Any step may add these. They override every config file, environment and CLI setting:
+
+```jsonc
+{ "timeoutMs": 20000,        // wait for this step's own target (action, extract, foreach, assert);
+                             // on an action it also bounds the wait for it to be clickable
+  "pauseMs": 1000,           // fixed extra pause after the step
+  "waitFor": {               // what must happen after the step - a timeout FAILS the step
+    "selector": "#results",  // page-level (the detail tab for detail steps)
+    "state": "visible",      // "visible" | "hidden" | "changed" (text differs from before the step)
+    "timeoutMs": 15000 } }   // default: timeouts.settleMs
+```
+
+The config keys behind the automatic waits, settable in `omnihop.config.json`, the
+environment or a site's `flow.config`: `timeouts.resolveWaitMs`, `timeouts.settleMs`,
+`timeouts.quietMs`, and `delays.minMs` / `delays.maxMs` (the random pause after a real
+page load, default 500-1500).
+
+### How a repeat knows the page turned
+
+When a `repeat` body reads a list (`foreach`) and then advances, the next iteration starts
+only once the list shows **new rows**, identified by the values of the first extracted
+field. A ticking price or a "Loading..." row is not a page turn. A later field is used
+instead if the first is mostly blank, mostly repeated, or a row number restarting at 1;
+with no extracted field, each row's whole text is its identity. Put a stable value (name,
+ID, link text) first. `settle.timeoutMs` bounds the wait; `settle.selector` is only
+consulted by a repeat with no list to compare (including a list with no text at all, or
+one read after the advance action).
+
+If no new rows appear within that time and the `untilGone` control:
+
+| Control | Earlier page turns | Outcome |
+|---|---|---|
+| gone or disabled | any | normal end of the loop |
+| still enabled | none | step error `page-turn-failed` |
+| still enabled | at least one | warning `advance-no-op`; treated as a last page whose "Next" does nothing, and the loop ends |
+
+The last row also covers a pagination that breaks part-way, so treat that warning as worth
+reading. Hitting `times` while the control could still advance warns `truncated`.
 
 ### Checking a hand edit: `validate`
 

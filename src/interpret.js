@@ -10,6 +10,8 @@
 //   { kind: 'extract', key, relativeSelectors }
 //   { kind: 'assert', scope, selectors|relativeSelectors, check, message? }
 //
+// Any step may also carry timeoutMs, pauseMs and waitFor: { selector, state, timeoutMs }.
+//
 // Nesting is the whole point: the real-world shape is a `repeat` over pages wrapping
 // a `foreach` over the cards on each page. The previous implementation flattened
 // blocks and silently dropped the inner one.
@@ -17,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
 const candidates = require('./candidates');
+const waits = require('./waits');
 const { resolveSecrets } = require('./secrets');
 const { createChunkedWriter } = require('./output');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
@@ -30,11 +33,20 @@ const {
   RESOLVE_WAIT_MS,
   CHROMIUM_ARGS,
   CHUNK_BYTES_LIMIT,
+  QUIET_MS,
+  FIELD_WAIT_MS,
+  WAIT_FOR_STATES,
 } = require('./constants');
 
 // Actions Playwright records that describe the recording session itself rather than
 // something to replay against a locator.
 const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate']);
+
+// Returned by a step runner that did nothing, so its waitFor/pauseMs do not apply.
+const SKIPPED = Symbol('skipped');
+
+// Playwright's own actionability timeout, in force when a step names no timeoutMs.
+const PLAYWRIGHT_ACTION_TIMEOUT_MS = 30000;
 
 function newStats() {
   return {
@@ -105,27 +117,27 @@ function maybeFlushChunk(stats, opts, { force = false } = {}) {
 // Applies one action to an already-resolved locator. Field names come straight from
 // Playwright's api-mode action objects, confirmed by dumping them in the Phase 1
 // spike: click{clickCount,button}, fill{text}, press{key}, select{options}.
-async function applyAction(locator, action, env = process.env) {
+async function applyAction(locator, action, env = process.env, options = {}) {
   switch (action.name) {
     case 'click':
-      if (action.clickCount === 2) return locator.dblclick();
-      if (action.button === 'right') return locator.click({ button: 'right' });
-      return locator.click();
+      if (action.clickCount === 2) return locator.dblclick(options);
+      if (action.button === 'right') return locator.click({ ...options, button: 'right' });
+      return locator.click(options);
     case 'check':
-      return locator.check();
+      return locator.check(options);
     case 'uncheck':
-      return locator.uncheck();
+      return locator.uncheck(options);
     case 'fill':
       // Resolves any `{{env:NAME}}` placeholder a recorded password was hand-edited
       // into (see secrets.js) - a literal value with no placeholder in it passes
       // through untouched.
-      return locator.fill(resolveSecrets(action.text ?? '', env));
+      return locator.fill(resolveSecrets(action.text ?? '', env), options);
     case 'press':
-      return locator.press(action.key ?? '');
+      return locator.press(action.key ?? '', options);
     case 'select':
-      return locator.selectOption(action.options ?? []);
+      return locator.selectOption(action.options ?? [], options);
     case 'hover':
-      return locator.hover();
+      return locator.hover(options);
     default:
       throw new Error(`unsupported action "${action.name}"`);
   }
@@ -141,19 +153,9 @@ async function safeText(page, selector) {
   }
 }
 
-// Same as safeText, but against an already-resolved locator rather than a fresh
-// selector lookup - used to fingerprint "is this the same first item as last round"
-// without a second round of candidate resolution.
-async function safeLocatorText(locator) {
-  try {
-    return (await locator.innerText()).trim();
-  } catch {
-    return null;
-  }
-}
-
-// Generic, site-agnostic settle condition: "the content under this selector must
-// differ from what it was before the last iteration". Locator auto-waiting handles
+// Generic, site-agnostic settle condition, used by a repeat with no foreach of its own
+// (one with a foreach is judged by row identity instead - see waitForNextPage): "the
+// content under this selector must differ from what it was before the last iteration". Locator auto-waiting handles
 // most timing, but an SPA that swaps its list in place after a "Next Page" click
 // gives Playwright nothing to wait on - the old items are still attached and
 // clickable, so the next iteration happily re-scrapes the previous page.
@@ -240,6 +242,72 @@ async function saveFailureArtifacts(ctx, label) {
   }
 }
 
+// --- waiting ------------------------------------------------------------------
+
+// A target that never appeared: say which step, how long it was given and what to change,
+// on the first line - that is the only line the run report keeps.
+function explainUnresolved(err, ctx, waitedMs) {
+  if (err.code !== 'SELECTOR_UNRESOLVED') return err;
+  const [first, ...rest] = err.message.split('\n');
+  const hint = `step ${ctx.path} waited ${waitedMs}ms - raise this step's "timeoutMs" or timeouts.resolveWaitMs`;
+  err.message = [`${first.replace(/:$/, '')} (${hint}):`, ...rest].join('\n');
+  return err;
+}
+
+async function resolveTarget(ctx, step, scope, selectors, options) {
+  const waitMs = options.waitMs ?? step.timeoutMs ?? ctx.opts.resolveWaitMs;
+  try {
+    return await candidates.resolve(scope, selectors, { onFallback: onFallbackFor(ctx), ...options, waitMs });
+  } catch (err) {
+    throw explainUnresolved(err, ctx, waitMs);
+  }
+}
+
+// The automatic wait after every action. It only ever warns: a page that polls forever is
+// not a failed step. Once a step has timed out, later iterations of it get a short wait,
+// so such a site costs the full bound once rather than once per item.
+async function settleAfterAction(ctx, page, mark, what) {
+  const { quietMs, settleTimeoutMs } = ctx.opts;
+  const stablePath = ctx.path.replace(/\[\d+\]/g, '[*]');
+  const noisy = ctx.stats._noisySteps.has(stablePath);
+  const timeoutMs = noisy ? Math.min(quietMs * 2, settleTimeoutMs) : settleTimeoutMs;
+  const result = await waits.waitForQuiet(page, mark, { quietMs, timeoutMs });
+  if (result.quiet || noisy) return;
+  ctx.stats._noisySteps.add(stablePath);
+  note(ctx, 'warnings', {
+    type: 'quiet-timeout',
+    message: `step ${ctx.path} ${what}: page not quiet after ${result.waitedMs}ms (${result.reason}); continuing - `
+      + 'tune timeouts.quietMs (how long it must hold still) or timeouts.settleMs (upper bound)',
+  });
+}
+
+// After a real page load: the politeness delay and the quiet wait run side by side.
+async function politeThenQuiet(ctx, page, mark, what) {
+  await Promise.all([
+    sleep(randomDelay(ctx.opts.minDelayMs, ctx.opts.maxDelayMs)),
+    settleAfterAction(ctx, page, mark, what),
+  ]);
+}
+
+// The page a step's waitFor looks at: the detail view when the step acts in or opens one.
+function pageAfter(step, ctx) {
+  const detail = ctx.detailRef?.page;
+  return (step.scope === 'detail' || step.opensDetail) && detail && !detail.isClosed() ? detail : ctx.page;
+}
+
+async function applyWaitFor(step, ctx, before) {
+  const { selector, state } = step.waitFor;
+  const timeoutMs = step.waitFor.timeoutMs ?? ctx.opts.settleTimeoutMs;
+  if (await waits.waitForState(pageAfter(step, ctx), { selector, state, before }, timeoutMs)) return;
+  const what = step.action?.name || step.kind;
+  const err = new Error(
+    `step ${ctx.path} (${what}): waitFor ${JSON.stringify(selector)} to be ${state} timed out after ${timeoutMs}ms - `
+    + "raise this step's waitFor.timeoutMs (or timeouts.settleMs)"
+  );
+  err.code = 'WAIT_TIMEOUT';
+  throw err;
+}
+
 // --- step kinds ---------------------------------------------------------------
 
 async function runAction(step, ctx) {
@@ -250,9 +318,10 @@ async function runAction(step, ctx) {
       // Skip a navigate to where we already are - runFlow() honours flow.startUrl
       // up front, and the recorder also captures that first goto as an action.
       if (ctx.page.url() === action.url) return;
-      await ctx.page.goto(action.url, { waitUntil: 'domcontentloaded' });
+      const mark = await waits.markActivity(ctx.activity, ctx.page);
+      await ctx.page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
       ctx.stats.actions += 1;
-      await sleep(randomDelay(ctx.opts.minDelayMs, ctx.opts.maxDelayMs));
+      await politeThenQuiet(ctx, ctx.page, mark, 'navigate');
       return;
     }
     // openPage/closePage describe the recording session's own tab management. Real
@@ -295,21 +364,18 @@ async function runAction(step, ctx) {
     if (gone) {
       logInfo(`${ctx.path}skipping the loop-advance action - ${reason}`, { path: ctx.path });
       ctx.repeatExit.done = true;
-      return;
+      return SKIPPED;
     }
   }
 
   const actingPage = scopeName === 'detail' ? detailPage : ctx.page;
   const urlBefore = actingPage.url();
 
-  const { locator, selector, candidateIndex } = await candidates.resolve(scope, selectors, {
+  const { locator, selector, candidateIndex } = await resolveTarget(ctx, step, scope, selectors, {
     what: `${action.name} target`,
     ariaSnapshot: step.ariaSnapshot || action.ariaSnapshot,
-    onFallback: onFallbackFor(ctx),
     // Acting on an ambiguous locator would silently hit the wrong element.
     preferUnique: true,
-    // Give a still-rendering page time to catch up; count() alone does not wait.
-    waitMs: ctx.opts.resolveWaitMs,
     requireVisible: true,
   });
 
@@ -321,19 +387,37 @@ async function runAction(step, ctx) {
     const href = await locator.evaluate((el) => el.href || null).catch(() => null);
     if (href) {
       const tab = await ctx.page.context().newPage();
-      await tab.goto(href, { waitUntil: 'domcontentloaded' }).catch(() => {});
+      const mark = await waits.markActivity(ctx.activity, tab);
+      await tab.goto(href, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs }).catch(() => {});
       ctx.detailRef.page = tab;
       ctx.detailRef.ownTab = true;
       ctx.stats.actions += 1;
       ctx.stats.steps.push({ path: ctx.path, kind: 'action', action: 'open-detail-tab', selector, candidateIndex, status: 'ok' });
-      await sleep(randomDelay(ctx.opts.minDelayMs, ctx.opts.maxDelayMs));
+      await politeThenQuiet(ctx, tab, mark, 'open-detail-tab');
       return;
     }
     ctx.detailRef.page = ctx.page;
     ctx.detailRef.ownTab = false;
   }
 
-  await applyAction(locator, action, ctx.opts.env);
+  const advancing = !isItemScoped && ctx.repeatExit && selectors?.includes(ctx.repeatExit.selector);
+  // Snapshot the lists as they stand right before the page is asked to turn.
+  if (advancing) await ctx.repeatExit.beforeAdvance();
+
+  const mark = await waits.markActivity(ctx.activity, actingPage);
+  try {
+    // Playwright reads timeout 0 as "no timeout", the opposite of what a step means by it.
+    const actionOptions = step.timeoutMs === undefined ? {} : { timeout: Math.max(1, step.timeoutMs) };
+    await applyAction(locator, action, ctx.opts.env, actionOptions);
+  } catch (err) {
+    if (err.name === 'TimeoutError') {
+      const waited = step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS;
+      err.message = `step ${ctx.path} ${action.name} on ${JSON.stringify(selector)} timed out after ${waited}ms `
+        + `waiting for it to be actionable - raise this step's "timeoutMs"\n${err.message}`;
+    }
+    throw err;
+  }
+  if (advancing) ctx.repeatExit.clicked = true;
   ctx.stats.actions += 1;
   ctx.stats.steps.push({ path: ctx.path, kind: 'action', action: action.name, selector, candidateIndex, status: 'ok' });
 
@@ -342,8 +426,29 @@ async function runAction(step, ctx) {
   // 15-item flow needlessly slow.
   if (actingPage.url() !== urlBefore) {
     await actingPage.waitForLoadState('domcontentloaded').catch(() => {});
-    await sleep(randomDelay(ctx.opts.minDelayMs, ctx.opts.maxDelayMs));
+    await politeThenQuiet(ctx, actingPage, mark, action.name);
+  } else {
+    await settleAfterAction(ctx, actingPage, mark, action.name);
   }
+}
+
+// Waits briefly for a blank field to fill in and then hold still. Returns whatever it
+// reads last; blank is a legitimate answer.
+async function waitForFieldText(locator, step, ctx) {
+  const deadline = Date.now() + (step.timeoutMs ?? Math.min(FIELD_WAIT_MS, ctx.opts.settleTimeoutMs));
+  let text = '';
+  let since = Date.now();
+  while (Date.now() < deadline) {
+    await sleep(100);
+    const now = (await locator.innerText()).trim();
+    if (now !== text) {
+      text = now;
+      since = Date.now();
+    } else if (text !== '' && Date.now() - since >= ctx.opts.quietMs) {
+      break;
+    }
+  }
+  return text;
 }
 
 // A field pick has nothing sensible to fail INTO - "the page changed and this field
@@ -362,18 +467,25 @@ async function runExtract(step, ctx) {
 
   const selectors = step.relativeSelectors && step.relativeSelectors.length ? step.relativeSelectors : [''];
 
+  // Per list (see runForeach): a field already found to be absent or blank here is not
+  // waited for again, so a legitimately empty column costs one wait, not one per row.
+  const { missing, blank } = ctx.fieldState;
+
   try {
-    const { locator, selector, candidateIndex } = await candidates.resolve(ctx.item, selectors, {
+    const { locator, selector, candidateIndex } = await resolveTarget(ctx, step, ctx.item, selectors, {
       what: `field "${step.key}"`,
-      onFallback: onFallbackFor(ctx),
       // locator.count() does not auto-wait (see candidates.js); poll against the same
       // shared deadline every other resolution in this file uses.
-      waitMs: ctx.opts.resolveWaitMs,
+      waitMs: missing.has(step) ? 0 : undefined,
     });
     // `.first()` deliberately, not `preferUnique` - a field is read, not acted on, so an
     // ambiguous match (e.g. a wrapping label plus its child span both matching) is fine
     // to just read the first of; failing the whole row over it would be the wrong trade.
-    const text = (await locator.first().innerText()).trim();
+    let text = (await locator.first().innerText()).trim();
+    if (text === '' && !blank.has(step)) {
+      text = await waitForFieldText(locator.first(), step, ctx);
+      if (text === '') blank.add(step);
+    }
     if (ctx.record) ctx.record[step.key] = text;
     // Counted as a "step executed" the same as an action - a flow that ONLY extracts
     // fields (no click/fill) is a legitimate shape, and `actions === 0` is what both
@@ -383,6 +495,7 @@ async function runExtract(step, ctx) {
     ctx.stats.actions += 1;
     ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, selector, candidateIndex, status: 'ok' });
   } catch (err) {
+    if (err.code === 'SELECTOR_UNRESOLVED') missing.add(step);
     if (ctx.record) ctx.record[step.key] = null;
     note(ctx, 'warnings', {
       type: 'extract-unresolved',
@@ -467,23 +580,21 @@ async function runAssert(step, ctx) {
       // fast pass with no added latency.
       const selector = (selectors && selectors[0]) ?? '';
       const locator = candidates.scopedLocator(scope, selector);
-      const deadline = Date.now() + Math.max(0, ctx.opts.resolveWaitMs);
+      const waitMs = step.timeoutMs ?? ctx.opts.resolveWaitMs;
+      const deadline = Date.now() + Math.max(0, waitMs);
       let actual = await locator.count();
       while (!compareCount(actual, check.op, check.count) && Date.now() < deadline) {
         await sleep(150);
         actual = await locator.count();
       }
       if (!compareCount(actual, check.op, check.count)) {
-        throw new AssertionError(`${label}: expected count ${check.op || 'eq'} ${check.count} for ${JSON.stringify(selector)}, got ${actual}`);
+        throw new AssertionError(`${label}: expected count ${check.op || 'eq'} ${check.count} for ${JSON.stringify(selector)}, got ${actual} `
+          + `(step ${ctx.path} waited ${waitMs}ms - raise this step's "timeoutMs" or timeouts.resolveWaitMs)`);
       }
     } else if (check.type === 'text-equals' || check.type === 'text-contains' || check.type === 'attribute') {
       let locator;
       try {
-        ({ locator } = await candidates.resolve(scope, selectors, {
-          what: label,
-          onFallback: onFallbackFor(ctx),
-          waitMs: ctx.opts.resolveWaitMs,
-        }));
+        ({ locator } = await resolveTarget(ctx, step, scope, selectors, { what: label }));
       } catch (err) {
         // Folded into ASSERT_FAILED rather than left as SELECTOR_UNRESOLVED - an assert's
         // own target not resolving IS the assertion failing ("expect this to be there"),
@@ -533,6 +644,17 @@ async function runRepeat(step, ctx) {
   // Shared with runAction so the loop-advance step can report "there was nothing
   // left to click", which is the normal way a paginated flow ends.
   const repeatExit = step.untilGone ? { selector: step.untilGone, done: false } : null;
+  // The lists this repeat pages through: the foreach blocks directly in its body, when
+  // something after them advances. A list read AFTER the advance has already turned.
+  const body = step.body || [];
+  const lastList = body.map((s) => s.kind).lastIndexOf('foreach');
+  const pagedSteps = body.slice(lastList + 1).some((s) => s.kind === 'action')
+    ? body.filter((s) => s.kind === 'foreach')
+    : [];
+  // False for a hand-edited untilGone that no body action names: whether the advance
+  // ran cannot then be observed, so it is assumed to have.
+  const linked = body.some((s) => s.kind === 'action' && s.selectors?.includes(step.untilGone));
+  let pagesTurned = 0;
 
   // Shared by reference across every iteration of THIS repeat (created once, here,
   // not per-iteration) so a nested foreach can tell "the advance control appended to
@@ -547,7 +669,23 @@ async function runRepeat(step, ctx) {
     // (nothing to check for a repeat with no foreach at all), and sets `sawNew` using
     // the same same-list-vs-new-page comparison it already makes for `foreachProgress`.
     const noNewItems = { checked: false, sawNew: false };
-    const iterCtx = { ...ctx, path: `${ctx.path}repeat[${i}]/`, repeatExit, foreachProgress, noNewItems };
+    // What each foreach saw this iteration, refreshed right before the advance click.
+    const lists = new Map();
+    if (repeatExit) {
+      repeatExit.clicked = false;
+      repeatExit.beforeAdvance = async () => {
+        for (const list of lists.values()) {
+          const snapshot = await list.read().catch(() => null);
+          if (!snapshot?.count || waits.isPlaceholder(snapshot)) continue;
+          list.previous = {
+            identity: list.previous.identity,
+            keys: waits.identityKeys(snapshot, list.previous.identity),
+            count: snapshot.count,
+          };
+        }
+      };
+    }
+    const iterCtx = { ...ctx, path: `${ctx.path}repeat[${i}]/`, repeatExit, foreachProgress, noNewItems, lists };
     const before = settleSelector ? await safeText(ctx.page, settleSelector) : null;
 
     try {
@@ -575,67 +713,123 @@ async function runRepeat(step, ctx) {
       break;
     }
 
-    if (i === times - 1) break;
+    // A list with no text at all has no identities to compare; it falls through to the
+    // plain settle check below.
+    const paged = pagedSteps.map((s) => lists.get(s)).filter((l) => l && l.previous.keys.some(Boolean));
+    const advanced = !linked || !!repeatExit?.clicked;
+
+    if (i === times - 1) {
+      if (repeatExit && advanced) await warnIfTruncated(step, iterCtx, paged, times, settleTimeout);
+      break;
+    }
 
     // Deliberately NOT re-checking `untilGone` here. The body is what advances the
     // loop, so by this point we are already looking at the next page - and "there is
     // no page after this one" is not a reason to skip the page we just loaded. Doing
     // the check here dropped the entire last page of every site. The one correct exit
     // is `repeatExit.done` above: the advance action itself found nothing to click.
-    if (settleSelector) await waitForTextChange(ctx.page, settleSelector, before, settleTimeout, iterCtx);
+    if (paged.length && (repeatExit || settleSelector)) {
+      // An advance action that never ran (the body failed first) has nothing to wait for.
+      if (repeatExit && !advanced) continue;
+      const turn = await waits.waitForPageTurn(paged, { quietMs: ctx.opts.quietMs, timeoutMs: settleTimeout });
+      if (turn === 'turned') {
+        pagesTurned += 1;
+        continue;
+      }
+      if (!(await handleStalledPage(step, iterCtx, { pagesTurned, timeoutMs: settleTimeout, label: `repeat-${i}` }))) break;
+    } else if (settleSelector) {
+      await waitForTextChange(ctx.page, settleSelector, before, settleTimeout, iterCtx);
+    }
   }
 }
 
-// candidates.resolve() returns as soon as a candidate matches ANYTHING non-zero - the
-// right behavior for "has this list shell appeared yet", but wrong for a list whose
-// item count is still moving: a table that fills in the rest of its rows via a
-// follow-up AJAX response (too few, at first), or a page that transiently renders a
-// huge duplicated/loading DOM before settling to its real content (too many, briefly -
-// observed on a live site as a two-tick spike to 755 "tr" matches before dropping to
-// the true 52). Either way, a single non-zero read cannot be trusted, so a raw ">="
-// check against `expectedCount` is not enough - it would happily lock in the 755.
-// Instead, keep re-resolving until the count holds steady across consecutive polls:
-// two matching reads at exactly `expectedCount` (fast path - this is what recording
-// saw), or three matching reads at any other value (the list has genuinely changed
-// since recording), or the settle budget runs out, whichever comes first.
-async function resolveItemsUntilStable(step, ctx, resolveItems) {
-  let last = await resolveItems(ctx);
-  if (!step.expectedCount) return last;
-
-  const deadline = Date.now() + ctx.opts.settleTimeoutMs;
-  let stableStreak = 1;
-  while (Date.now() < deadline) {
-    if (last.count === step.expectedCount && stableStreak >= 2) return last;
-    if (stableStreak >= 3) return last;
-    await sleep(300);
-    const next = await resolveItems(ctx);
-    stableStreak = next.count === last.count ? stableStreak + 1 : 1;
-    last = next;
+// No new rows appeared after the advance action. Returns false when the loop must stop.
+//
+//   no untilGone            -> nothing to judge the control by: warn and carry on.
+//   control gone/disabled   -> the normal end of a paginated list.
+//   enabled, earlier turns  -> the usual shape of a last page whose "Next"/"Load More"
+//                              stays enabled but does nothing: warn, and let the next
+//                              iteration's "no new items" check end the loop.
+//   enabled, never turned   -> pagination does not work at all: a step error.
+async function handleStalledPage(step, ctx, { pagesTurned, timeoutMs, label }) {
+  const waited = `the list showed no new rows within ${timeoutMs}ms`;
+  const setting = "raise this repeat's settle.timeoutMs (or timeouts.settleMs) if the site is just slow";
+  if (!step.untilGone) {
+    note(ctx, 'warnings', { type: 'settle-timeout', message: `${waited}; continuing anyway - ${setting}` });
+    return true;
   }
-  return last;
+  const { gone, reason } = await candidates.isGoneOrDisabled(ctx.page, step.untilGone);
+  if (gone) {
+    logInfo(`${ctx.path}repeat: stopping - ${waited} and the advance control is finished (${reason})`, { path: ctx.path });
+    return false;
+  }
+  const control = `${JSON.stringify(step.untilGone)} is still enabled`;
+  if (pagesTurned > 0) {
+    note(ctx, 'warnings', {
+      type: 'advance-no-op',
+      message: `${waited} although ${control}; treating this as the last page after ${pagesTurned} page turn(s) - ${setting}`,
+    });
+    return true;
+  }
+  const err = new Error(`step ${ctx.path} page did not turn: ${waited} although ${control} - ${setting}`);
+  err.code = 'page-turn-failed';
+  recordStepError(ctx, err);
+  await handleError(ctx, err, label);
+  return false;
+}
+
+// The `times` limit ended the loop. If the final advance click led somewhere, or the
+// control is still offering to, there is data this run did not read.
+async function warnIfTruncated(step, ctx, paged, times, timeoutMs) {
+  const turn = paged.length
+    ? await waits.waitForPageTurn(paged, { quietMs: ctx.opts.quietMs, timeoutMs })
+    : null;
+  const { gone } = await candidates.isGoneOrDisabled(ctx.page, step.untilGone);
+  if (gone && turn !== 'turned') return;
+  note(ctx, 'warnings', {
+    type: 'truncated',
+    message: `repeat stopped at its limit of ${times} iteration(s) while ${JSON.stringify(step.untilGone)} `
+      + "could still advance; raise this repeat's \"times\" (and repeat.maxTimes) to collect the rest",
+  });
 }
 
 async function runForeach(step, ctx) {
   // Resolved fresh every iteration, never cached: any navigation inside the body
   // detaches every handle from the previous document. Playwright locators are lazy,
   // but the *candidate that won* can also change once the DOM is replaced.
-  const resolveItems = async (subCtx) => {
-    const parent = await candidates.resolve(ctx.page, step.parentSelectors, {
+  // `polling` marks a repeated look at a list that may be mid-change: one pass over the
+  // candidates, and no fallback report for whatever happens to match in that instant.
+  const resolveItems = async (subCtx, { polling = false } = {}) => {
+    const shared = polling ? { waitMs: 0, onFallback: undefined } : {};
+    const parent = await resolveTarget(subCtx, step, ctx.page, step.parentSelectors, {
       what: 'foreach parent',
-      onFallback: onFallbackFor(subCtx),
       requireUnique: true,
-      waitMs: ctx.opts.resolveWaitMs,
+      ...shared,
     });
-    const items = await candidates.resolve(parent.locator, step.itemSelectors, {
-      what: 'foreach items',
-      onFallback: onFallbackFor(subCtx),
-      waitMs: ctx.opts.resolveWaitMs,
-    });
-    return items;
+    return resolveTarget(subCtx, step, parent.locator, step.itemSelectors, { what: 'foreach items', ...shared });
   };
 
-  const first = await resolveItemsUntilStable(step, ctx, resolveItems);
-  const total = first.count;
+  const fieldSteps = (step.body || []).filter((s) => s.kind === 'extract');
+
+  // candidates.resolve() returns as soon as a candidate matches ANYTHING non-zero - the
+  // right behavior for "has this list shell appeared yet", but wrong for a list that is
+  // still moving: a table that fills in the rest of its rows via a follow-up AJAX
+  // response, a "Loading..." row, or a transiently duplicated DOM (observed on a live
+  // site as a two-tick spike to 755 "tr" matches before dropping to the true 52). So a
+  // single read is never trusted.
+  const listBudget = step.timeoutMs ?? ctx.opts.settleTimeoutMs;
+  const first = await waits.waitForSteadyList(async (isFirst) => {
+    const items = await resolveItems(ctx, { polling: !isFirst });
+    return { items, snapshot: await waits.readList(items.locator, fieldSteps) };
+  }, { quietMs: ctx.opts.quietMs, timeoutMs: listBudget, expectedCount: step.expectedCount });
+  if (!first.steady) {
+    note(ctx, 'warnings', {
+      type: 'list-unsteady',
+      message: `step ${ctx.path} list still changing or loading after ${listBudget}ms; reading it as it is - `
+        + 'raise this step\'s "timeoutMs" or timeouts.settleMs',
+    });
+  }
+  const total = first.snapshot.count;
 
   if (step.expectedCount && total !== step.expectedCount) {
     note(ctx, 'warnings', {
@@ -648,7 +842,7 @@ async function runForeach(step, ctx) {
     return;
   }
 
-  logInfo(`${ctx.path}foreach: ${total} item(s) via ${JSON.stringify(first.selector)}`, { path: ctx.path });
+  logInfo(`${ctx.path}foreach: ${total} item(s) via ${JSON.stringify(first.items.selector)}`, { path: ctx.path });
 
   // Pre-seed every iteration's row with the flow's own field keys, in the order they
   // were tagged. This is what keeps CSV columns consistent even when a step earlier in
@@ -656,28 +850,27 @@ async function runForeach(step, ctx) {
   // the fields that never got reached simply stay null instead of the row missing keys
   // other rows have. `null` when there are no extract steps at all in this body: nothing
   // to accumulate, so no row is pushed per iteration below.
-  const fieldKeys = (step.body || []).filter((s) => s.kind === 'extract').map((s) => s.key);
+  const fieldKeys = fieldSteps.map((s) => s.key);
   const hasFields = fieldKeys.length > 0;
 
   // A "Load More" advance control appends to the SAME list rather than replacing it
   // with a new page - without this, every repeat iteration would re-walk the items
-  // already visited on top of whatever just got appended. Detected by comparing this
-  // iteration's first item against the one recorded at the end of the previous
-  // iteration: still the same item, just a longer list, means "resume after what we
-  // already did"; a different (or missing) first item means a real next-page
-  // navigation replaced the list, so start over from 0 exactly as before. Only
-  // possible when nested inside a repeat at all - `ctx.foreachProgress` is threaded
-  // in by runRepeat and absent for a bare, top-level foreach.
+  // already visited on top of whatever just got appended. Detected by comparing row
+  // identities (see waits.chooseIdentity) with the previous iteration's: the same rows
+  // followed by more means "resume after what we already did"; anything else means a
+  // real next-page navigation replaced the list, so start over from 0. Only possible
+  // when nested inside a repeat at all - `ctx.foreachProgress` is threaded in by
+  // runRepeat and absent for a bare, top-level foreach.
   const progress = ctx.foreachProgress;
-  const firstItemText = progress ? await safeLocatorText(first.locator.nth(0)) : null;
-  let startIndex = 0;
-  let prev = null;
-  if (progress) {
-    prev = progress.get(step);
-    if (prev && total >= prev.count && firstItemText !== null && firstItemText === prev.firstItemText) {
-      startIndex = prev.count;
-    }
-  }
+  const prev = progress?.get(step);
+  const resumes = !!prev && waits.isSameListExtended(prev, first.snapshot);
+  const startIndex = resumes ? prev.count : 0;
+  const identity = resumes ? prev.identity : waits.chooseIdentity(first.snapshot);
+  const seen = { identity, keys: waits.identityKeys(first.snapshot, identity), count: total };
+  ctx.lists?.set(step, {
+    previous: seen,
+    read: async () => waits.readList((await resolveItems(ctx, { polling: true })).locator, fieldSteps),
+  });
 
   if (startIndex >= total) {
     logInfo(`${ctx.path}foreach: no new items since last time (still ${total}) - nothing to do this round`, { path: ctx.path });
@@ -692,8 +885,10 @@ async function runForeach(step, ctx) {
     if (!prev || total - startIndex > 0) ctx.noNewItems.sawNew = true;
   }
 
+  const fieldState = { missing: new Set(), blank: new Set() };
+
   for (let i = startIndex; i < total; i += 1) {
-    const iterCtx = { ...ctx, path: `${ctx.path}foreach[${i}]/` };
+    const iterCtx = { ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState };
 
     let items;
     try {
@@ -756,7 +951,7 @@ async function runForeach(step, ctx) {
     }
   }
 
-  if (progress) progress.set(step, { count: total, firstItemText });
+  progress?.set(step, seen);
 }
 
 function recordStepError(ctx, err) {
@@ -777,31 +972,38 @@ async function handleError(ctx, err, label) {
   }
 }
 
+async function runStep(step, ctx) {
+  switch (step.kind) {
+    case 'action': return runAction(step, ctx);
+    case 'extract': return runExtract(step, ctx);
+    case 'assert': return runAssert(step, ctx);
+    case 'repeat': return runRepeat(step, ctx);
+    case 'foreach': return runForeach(step, ctx);
+    default:
+      note(ctx, 'warnings', { type: 'unknown-step', message: `unknown step kind ${JSON.stringify(step.kind)}, skipped` });
+      return SKIPPED;
+  }
+}
+
 async function runSteps(steps, ctx) {
   for (let i = 0; i < (steps || []).length; i += 1) {
     const step = steps[i];
     const stepCtx = { ...ctx, path: `${ctx.path}${i}:` };
-    switch (step.kind) {
-      case 'action':
-        await runAction(step, stepCtx);
-        ctx.stats.consecutiveErrors = 0;
-        break;
-      case 'extract':
-        await runExtract(step, stepCtx);
-        break;
-      case 'assert':
-        await runAssert(step, stepCtx);
-        ctx.stats.consecutiveErrors = 0;
-        break;
-      case 'repeat':
-        await runRepeat(step, stepCtx);
-        break;
-      case 'foreach':
-        await runForeach(step, stepCtx);
-        break;
-      default:
-        note(stepCtx, 'warnings', { type: 'unknown-step', message: `unknown step kind ${JSON.stringify(step.kind)}, skipped` });
+    const { waitFor } = step;
+    if (waitFor && !WAIT_FOR_STATES.includes(waitFor.state)) {
+      throw new Error(`step ${stepCtx.path} unknown waitFor state ${JSON.stringify(waitFor.state)} (expected ${WAIT_FOR_STATES.join(', ')})`);
     }
+    // "changed" needs the before-value, so it is read ahead of the step.
+    const before = waitFor?.state === 'changed'
+      ? await waits.elementText(pageAfter(step, stepCtx), waitFor.selector)
+      : undefined;
+
+    const result = await runStep(step, stepCtx);
+    if (result !== SKIPPED) {
+      if (waitFor) await applyWaitFor(step, stepCtx, before);
+      if (step.pauseMs) await sleep(step.pauseMs);
+    }
+    if (step.kind === 'action' || step.kind === 'assert') ctx.stats.consecutiveErrors = 0;
   }
 }
 
@@ -818,6 +1020,7 @@ async function runFlow(flow, options = {}) {
     artifactsDir: options.artifactsDir ?? null,
     resolveWaitMs: options.resolveWaitMs ?? RESOLVE_WAIT_MS,
     settleTimeoutMs: options.settleTimeoutMs ?? SETTLE_TIMEOUT_MS,
+    quietMs: options.quietMs ?? QUIET_MS,
     repeatDefaultTimes: options.repeatDefaultTimes ?? REPEAT_DEFAULT_TIMES,
     // Not provided by a caller that doesn't know about config.js (every existing test,
     // and any direct runFlow() call) -> HARD_LOOP_CEILING alone, exactly today's
@@ -849,6 +1052,8 @@ async function runFlow(flow, options = {}) {
   const stats = newStats();
   stats.consecutiveErrors = 0;
   stats._fallbackKeys = new Set();
+  stats._noisySteps = new Set();
+  const activity = waits.createActivityTracker();
   stats._pending = [];
   stats._pendingBytes = 0;
 
@@ -863,8 +1068,9 @@ async function runFlow(flow, options = {}) {
   }
 
   try {
+    activity.watch(page);
     if (flow.startUrl) await page.goto(flow.startUrl, { waitUntil: 'domcontentloaded' });
-    await runSteps(flow.steps, { page, item: null, stats, opts, path: '' });
+    await runSteps(flow.steps, { page, item: null, stats, opts, activity, path: '' });
   } catch (err) {
     if (!err.fatal) throw err;
     stats.aborted = err.message;
@@ -877,6 +1083,8 @@ async function runFlow(flow, options = {}) {
     delete stats._pending;
     delete stats._pendingBytes;
     delete stats._fallbackKeys;
+    delete stats._noisySteps;
+    activity.dispose();
     if (browser) await browser.close().catch(() => {});
   }
 
