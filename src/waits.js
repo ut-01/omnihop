@@ -9,6 +9,7 @@
 // Quiet windows come in three sizes. A page with xhr/fetch traffic gets the configured
 // quietMs. A change with no request behind it is usually finished the moment it is seen,
 // so it gets DOM_QUIET_MS; inside a single list item, ITEM_QUIET_MS.
+const { shownText, shownTexts } = require('./shown-text');
 const { sleep } = require('./log');
 const { ACTIVITY_GRACE_MS, DOM_QUIET_MS, ITEM_QUIET_MS } = require('./constants');
 
@@ -143,7 +144,7 @@ async function waitForQuiet(page, mark, { quietMs, timeoutMs }) {
 
 // --- lists --------------------------------------------------------------------
 
-const trimmed = async (locator) => (await locator.allInnerTexts()).map((t) => t.trim());
+const trimmed = shownTexts;
 
 // One round trip per column. `rows` is each item's whole text; `columns[n]` is the n-th
 // extract field's values across the list, read through whichever of its candidates
@@ -396,7 +397,7 @@ async function elementText(page, selector) {
   try {
     const locator = page.locator(selector).first();
     if ((await locator.count()) === 0) return null;
-    return (await locator.innerText({ timeout: 1000 })).trim();
+    return await shownText(locator, { timeout: 1000 });
   } catch {
     return undefined; // could not be read this time; not evidence of anything
   }

@@ -36,6 +36,13 @@ const PAGES = {
   '/banner': '<button>Search</button><div class="cookie-wall" style="position:fixed;inset:0">we use cookies</div>',
   '/suggest': '<input aria-label="City" id="c"><div id="s"></div><script>c.addEventListener("keyup",()=>{'
     + 's.innerHTML=c.value.length>2?"<button onclick=\\"document.title=\'picked\'\\">Paris</button>":""})</script>',
+  '/values': '<ul id="l"><li class="i"><input value="12.50"><select><option>EUR</option><option selected>USD</option></select>'
+    + '<textarea>note</textarea><img alt="Red shoe" src="data:,"><input type="checkbox" checked>'
+    + '<input type="password" value="hunter2"><svg><text>vector</text></svg></li></ul>',
+  '/signin': '<form><input type="password"><button>Sign in</button></form>',
+  // Results that are only slow: every keystroke starts the three second search over.
+  '/slowsuggest': '<input aria-label="City" id="c"><div id="s"></div><script>let t;c.addEventListener("input",()=>{'
+    + 'clearTimeout(t);s.innerHTML="";t=setTimeout(()=>{s.innerHTML="<button>Paris</button>"},3000)})</script>',
   '/freeze': '<button onclick="setTimeout(() => { for (;;) {} }, 0)">Freeze</button><button>After</button>',
 };
 
@@ -406,4 +413,33 @@ test('a tagged batch does not pass over a flow it cannot read', async () => {
   const code = await new Promise((resolve) => child.on('close', resolve));
   assert.strictEqual(code, 1, output);
   assert.match(output, /broken: exit=1/);
+});
+
+test('fields read what is shown in boxes, dropdowns and pictures, never passwords', async () => {
+  const field = (key, selector) => ({ kind: 'extract', key, relativeSelectors: [selector] });
+  const { stats } = await replay(flowFor('/values', [{
+    kind: 'foreach',
+    parentSelectors: ['#l'],
+    itemSelectors: ['li.i'],
+    body: [
+      field('box', 'input:not([type])'), field('choice', 'select'), field('note', 'textarea'), field('picture', 'img'),
+      field('ticked', 'input[type=checkbox]'), field('secret', 'input[type=password]'), field('drawing', 'svg text'),
+    ],
+  }]), { quietMs: 100 });
+  assert.deepStrictEqual({ ...stats.records[0] }, {
+    box: '12.50', choice: 'USD', note: 'note', picture: 'Red shoe', ticked: 'true', secret: '', drawing: 'vector',
+  });
+});
+
+test('a missing element on a sign-in page says the login may have expired', async () => {
+  const { stats } = await replay(flowFor('/signin', [click('My reports', { timeoutMs: 500 })]));
+  assert.match(stats.errors[0].message, /sign-in form/);
+});
+
+test('typing again does not cost slow suggestions their wait', async () => {
+  const fill = {
+    kind: 'action', scope: 'page', selectors: ['#c'], action: { name: 'fill', text: 'Par' },
+  };
+  const { stats } = await replay(flowFor('/slowsuggest', [fill, click('Paris', { timeoutMs: 4000 })]));
+  assert.deepStrictEqual(stats.errors, []);
 });

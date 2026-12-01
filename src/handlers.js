@@ -6,6 +6,7 @@
 // evaluated from text.
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
+const { shownTexts } = require('./shown-text');
 const { walkSteps } = require('./steps');
 const { scopedLocator } = require('./candidates');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
@@ -106,8 +107,8 @@ function createContext({ stepPath, args, fields, page, scope, secrets, allowPage
     url: () => secrets.redactString(page.url()),
     // The trimmed text of the first match, or null. Does not wait.
     text: (selector) => read(selector, async (locator) => {
-      const text = await locator.evaluateAll((els) => (els[0] ? els[0].innerText ?? els[0].textContent ?? '' : null));
-      return text === null ? null : secrets.redactString(text.trim());
+      const [text = null] = await shownTexts(locator);
+      return text === null ? null : secrets.redactString(text);
     }),
     count: (selector) => read(selector, (locator) => locator.count()),
     ...(allowPage && { page }),

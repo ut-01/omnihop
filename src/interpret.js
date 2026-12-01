@@ -29,6 +29,7 @@ const {
 const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./policy');
 const { assertLanded, gotoAllowed } = require('./security');
 const { watchPageEvents } = require('./browser-events');
+const { shownText, shownTexts } = require('./shown-text');
 const { createChunkedWriter } = require('./output');
 const { walkSteps, inlineBranches } = require('./steps');
 const { evaluateCondition, describeCondition } = require('./condition');
@@ -183,7 +184,7 @@ async function safeText(page, selector) {
   try {
     const locator = page.locator(selector).first();
     if ((await locator.count()) === 0) return null;
-    return (await locator.innerText()).trim();
+    return await shownText(locator);
   } catch {
     return null;
   }
@@ -318,8 +319,22 @@ async function resolveTarget(ctx, step, scope, selectors, options) {
   try {
     return await candidates.resolve(scope, selectors, { onFallback: onFallbackFor(ctx), ...options, waitMs });
   } catch (err) {
-    throw explainUnresolved(err, ctx, waitMs);
+    const explained = explainUnresolved(err, ctx, waitMs);
+    if (!options.forRead && err.code === 'SELECTOR_UNRESOLVED') await addSignInHint(explained, ctx);
+    throw explained;
   }
+}
+
+// The usual reason a scheduled run that used to work finds nothing: the login ran out.
+async function addSignInHint(err, ctx) {
+  const asking = await ctx.page.locator('input[type="password"]').first().isVisible().catch(() => false);
+  if (!asking) return;
+  const [first, ...rest] = err.message.split('\n');
+  err.message = [
+    `${first.replace(/:$/, '')} - the page is showing a sign-in form, so a saved login may have expired `
+    + '(sign in again by recording the flow again):',
+    ...rest,
+  ].join('\n');
 }
 
 // The automatic wait after every action. It only ever warns: a page that polls forever is
@@ -422,7 +437,8 @@ async function revealByHover(scope, selectors) {
 
 // Failures that are about the moment rather than the flow: the network (a machine just
 // woken for a scheduled run), or a server that is briefly overloaded.
-const TRANSIENT_NETWORK = /net::ERR_(CONNECTION_\w+|TIMED_OUT|NETWORK_\w+|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_\w+|QUIC_\w+)/;
+// The first alternative is the browser's error page for the last attempt arriving late.
+const TRANSIENT_NETWORK = /interrupted by another navigation to "chrome-error:|net::ERR_(CONNECTION_\w+|TIMED_OUT|NETWORK_\w+|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_\w+|QUIC_\w+)/;
 const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
 const LOAD_ATTEMPTS = 3;
 
@@ -737,7 +753,7 @@ async function waitForFieldText(locator, ctx, waitMs) {
   let since = Date.now();
   while (Date.now() < deadline) {
     await sleep(50);
-    const now = (await locator.innerText()).trim();
+    const now = await shownText(locator);
     if (now !== text) {
       text = now;
       since = Date.now();
@@ -767,15 +783,15 @@ function fieldWaited(waited, key, ctx, { found, spentMs }) {
   waited.set(key, record);
 }
 
-const allTexts = async (locator) => (await locator.allInnerTexts()).map((t) => t.trim());
+
 
 // True when it mattered which of several matching elements was read: they read
 // differently, or a fallback was preferred to an ambiguous primary and reads none of what
 // the primary matches.
 async function changesResult({ locator, count, passedOver }) {
-  if (count > 1) return new Set(await allTexts(locator)).size > 1;
+  if (count > 1) return new Set(await shownTexts(locator)).size > 1;
   if (!passedOver) return false;
-  return !(await allTexts(passedOver.locator)).includes((await locator.innerText()).trim());
+  return !(await shownTexts(passedOver.locator)).includes(await shownText(locator));
 }
 
 // Adds one row to the per-field account of how fields were read.
@@ -835,7 +851,7 @@ async function runExtract(step, ctx) {
     }
     // The first match is read. Several matches are fine when they all say the same (a
     // wrapping label and its child span); changesResult reports it when they do not.
-    let text = (await locator.first().innerText()).trim();
+    let text = await shownText(locator.first());
     if (text === '') {
       const blankStarted = Date.now();
       const blankWait = fieldWait(blank.get(step), ctx, fullBlank);
@@ -982,7 +998,7 @@ async function runAssert(step, ctx) {
           throw new AssertionError(`${label}: expected attribute ${JSON.stringify(check.attribute)} to be ${JSON.stringify(check.value)}, got ${JSON.stringify(actual)}`);
         }
       } else {
-        const text = (await locator.first().innerText()).trim();
+        const text = await shownText(locator.first());
         const ok = check.type === 'text-equals' ? text === check.value : text.includes(check.value);
         if (!ok) {
           throw new AssertionError(`${label}: expected text ${check.type === 'text-equals' ? 'to equal' : 'to contain'} ${JSON.stringify(check.value)}, got ${JSON.stringify(text)}`);

@@ -168,8 +168,9 @@ async function resolve(scope, selectors, options = {}) {
 
     if (!assisted && Date.now() >= Math.min(deadline, started + assistAfterMs)) {
       assisted = true;
-      // One more look even when the wait has run out.
-      if (await assist()) deadline = Math.max(deadline, Date.now() + 500);
+      // A repair may start the page's work over (a search typed again), so it gets the whole
+      // wait afresh.
+      if (await assist()) deadline = Math.max(deadline, Date.now() + Math.max(500, waitMs));
       continue;
     }
 

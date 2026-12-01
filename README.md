@@ -122,6 +122,10 @@ These need nothing from you; record as you normally would.
   narrow windows looks the same. A `browser.viewport` setting overrides it.
 - **Search boxes with suggestions:** if a suggestion does not appear, replay types the text
   again one key at a time.
+- **Boxes, dropdowns and pictures:** picked as a field, they give the typed value, the
+  chosen option, or the picture's description. Password boxes are never read.
+- **Expired logins:** if an element is missing and the page shows a sign-in form, the error
+  says so.
 - **Banners and pop-ups:** if something covers a button, the error names it. Record the click
   that closes it and mark that step `"optional": true` if it only sometimes appears.
 

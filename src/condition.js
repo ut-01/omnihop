@@ -4,6 +4,7 @@
 // after the page has gone quiet and the answer held for the whole timeout. Anything that
 // stops the page from being read - a bad selector, a closed or crashed page, a page that
 // never stops loading - throws. It is never turned into false.
+const { shownTexts } = require('./shown-text');
 const { sleep } = require('./log');
 const { scopedLocator } = require('./candidates');
 const { CONDITION_TIMEOUT_MS } = require('./constants');
@@ -46,7 +47,7 @@ async function holds(condition, page, scope) {
       if (await locator.locator('visible=true').count()) found.push({ index, selector });
     } else if (condition.type === 'text-contains') {
       // evaluateAll does not wait for a match, unlike innerText().
-      const text = await locator.evaluateAll((els) => (els[0] ? els[0].innerText ?? els[0].textContent ?? '' : null));
+      const [text = null] = await shownTexts(locator);
       if (text !== null) found.push({ index, selector, text });
     } else {
       found.push({ index, selector });
