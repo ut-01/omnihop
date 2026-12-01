@@ -350,21 +350,23 @@ test('a thrown run records the reason and where its rows went', () => withSite({
   // Rows are collected first, then a top-level step throws.
   editFlow(site, (flow) => flow.steps.push({ kind: 'action', scope: 'page', selectors: ['#gone'], action: { name: 'click' } }));
   site.setRows(goodRows(3));
-  const error = await run().then(() => assert.fail('should throw'), (err) => err);
-  assert.match(fs.readFileSync(error.rejectedPath, 'utf8'), /Item 3/);
-  const written = JSON.parse(fs.readFileSync(error.runRecordPath, 'utf8'));
-  assert.strictEqual(written.exitCode, 1);
-  assert.match(written.error, /#gone/);
-  assert.strictEqual(written.rejectedPath, error.rejectedPath);
+  // A failed step is reported like any other: a coded result, not a rejection.
+  const result = await run();
+  assert.strictEqual(result.exitCode, EXIT_CODE.SELECTOR_UNRESOLVED);
+  assert.match(fs.readFileSync(result.rejectedPath, 'utf8'), /Item 3/);
+  const written = JSON.parse(fs.readFileSync(result.runRecordPath, 'utf8'));
+  assert.strictEqual(written.exitCode, EXIT_CODE.SELECTOR_UNRESOLVED);
+  assert.match(JSON.stringify(written), /#gone/);
+  assert.strictEqual(written.rejectedPath, result.rejectedPath);
 
   const cli = cliFor(site);
   const single = cli('play', `--id=${site.id}`, '--headless=true');
   const text = single.stdout + single.stderr;
-  assert.strictEqual(single.status, 1);
+  assert.strictEqual(single.status, EXIT_CODE.SELECTOR_UNRESOLVED, text);
   assert.ok(text.indexOf('#gone') >= 0 && text.indexOf('#gone') < text.indexOf('output.rejected.'), text);
 
   const batch = cli('run', '--all', '--headless=true');
-  assert.match(batch.stdout + batch.stderr, /listing: exit=1.*#gone.*output\.rejected\./s);
+  assert.match(batch.stdout + batch.stderr, /listing: exit=11.*output\.rejected\./s);
 }));
 
 test('a failure while publishing also leaves a run record, the rows and no locks', () => withSite({}, async (site, run) => {

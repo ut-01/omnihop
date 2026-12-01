@@ -5,6 +5,8 @@
 // foreach (interpret.js tolerates this at runtime by writing null - useful to flag as a
 // mistake anyway, not fatal), an empty selector array masquerading as "no selectors
 // needed", or a repeat/foreach with nothing in its body.
+const { WAIT_FOR_STATES } = require('./constants');
+
 const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert']);
 const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate']);
 const KNOWN_ACTION_NAMES = new Set(['click', 'check', 'uncheck', 'fill', 'press', 'select', 'hover', ...PAGE_LEVEL_ACTIONS]);
@@ -12,6 +14,98 @@ const KNOWN_ASSERT_CHECK_TYPES = new Set(['text-equals', 'text-contains', 'count
 
 function isNonEmptyArray(value) {
   return Array.isArray(value) && value.length > 0;
+}
+
+function checkDuration(value, label, errors, { positive = false } = {}) {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (positive && value === 0)) {
+    const rule = positive ? 'a number of milliseconds greater than 0' : 'a non-negative number of milliseconds';
+    errors.push(`${label} must be ${rule}, got ${JSON.stringify(value)}`);
+  }
+}
+
+// Every key a step may carry. `comment`, `note` and `description` are free text for
+// whoever hand-edits the file.
+const COMMON_KEYS = ['kind', 'timeoutMs', 'pauseMs', 'waitFor', 'comment', 'note', 'description'];
+const TARGET_KEYS = ['scope', 'selectors', 'relativeSelectors', 'ariaSnapshot'];
+const STEP_KEYS = {
+  action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList'],
+  extract: [...TARGET_KEYS, 'key', 'optional'],
+  assert: [...TARGET_KEYS, 'check', 'message'],
+  repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
+  foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'body'],
+};
+
+// Levenshtein distance, ignoring case.
+function distance(a, b) {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  let row = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= x.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= y.length; j += 1) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[y.length];
+}
+
+function checkKeys(object, known, label, errors) {
+  for (const key of Object.keys(object)) {
+    if (known.includes(key)) continue;
+    const [closest] = [...known].sort((a, b) => distance(key, a) - distance(key, b));
+    const near = distance(key, closest) <= 2 || closest.toLowerCase().startsWith(key.toLowerCase());
+    errors.push(`${label}: unknown key ${JSON.stringify(key)}${near ? ` - did you mean "${closest}"?` : ''}`);
+  }
+}
+
+// Step keys and the values of the optional ones. Shared by `validate` and replay, which
+// refuses to start on any of these: a misspelt wait key would otherwise silently do
+// nothing in an unattended run.
+function validateStepKeys(step, stepPath, errors) {
+  checkKeys(step, [...COMMON_KEYS, ...STEP_KEYS[step.kind]], stepPath, errors);
+  if (step.kind === 'repeat' && step.timeoutMs !== undefined) {
+    errors.push(`${stepPath}: timeoutMs does nothing on a repeat - use settle.timeoutMs (the wait for each page turn)`);
+  } else {
+    checkDuration(step.timeoutMs, `${stepPath}: timeoutMs`, errors, { positive: true });
+  }
+  checkDuration(step.pauseMs, `${stepPath}: pauseMs`, errors);
+  for (const [kind, flag] of [['extract', 'optional'], ['repeat', 'allowNoopAdvance']]) {
+    if (step.kind === kind && step[flag] !== undefined && typeof step[flag] !== 'boolean') {
+      errors.push(`${stepPath}: ${flag} must be a boolean, got ${JSON.stringify(step[flag])}`);
+    }
+  }
+  if (step.settle && typeof step.settle === 'object') {
+    checkKeys(step.settle, ['selector', 'timeoutMs'], `${stepPath}: settle`, errors);
+    checkDuration(step.settle.timeoutMs, `${stepPath}: settle.timeoutMs`, errors, { positive: true });
+  }
+
+  const { waitFor } = step;
+  if (waitFor === undefined) return;
+  if (!waitFor || typeof waitFor !== 'object') {
+    errors.push(`${stepPath}: waitFor must be an object { selector, state, timeoutMs? }`);
+    return;
+  }
+  checkKeys(waitFor, ['selector', 'state', 'timeoutMs'], `${stepPath}: waitFor`, errors);
+  if (typeof waitFor.selector !== 'string' || !waitFor.selector) {
+    errors.push(`${stepPath}: waitFor needs a non-empty "selector"`);
+  }
+  if (!WAIT_FOR_STATES.includes(waitFor.state)) {
+    errors.push(`${stepPath}: unknown waitFor state ${JSON.stringify(waitFor.state)} (expected ${WAIT_FOR_STATES.join(', ')})`);
+  }
+  checkDuration(waitFor.timeoutMs, `${stepPath}: waitFor.timeoutMs`, errors, { positive: true });
+}
+
+// The key errors of a whole step tree, for replay's preflight. Unknown step KINDS are
+// left to the interpreter, which warns and skips them.
+function stepKeyErrors(steps, pathPrefix = 'steps', errors = []) {
+  (Array.isArray(steps) ? steps : []).forEach((step, index) => {
+    const stepPath = `${pathPrefix}[${index}]`;
+    if (!KNOWN_KINDS.has(step?.kind)) return;
+    validateStepKeys(step, stepPath, errors);
+    stepKeyErrors(step.body, `${stepPath}/body`, errors);
+  });
+  return errors;
 }
 
 function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warnings) {
@@ -24,6 +118,8 @@ function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warni
       errors.push(`${stepPath}: unknown step kind ${JSON.stringify(step.kind)}`);
       return;
     }
+
+    validateStepKeys(step, stepPath, errors);
 
     if (step.kind === 'action') {
       const action = step.action || {};
@@ -100,4 +196,4 @@ function validateFlow(flow) {
   return { errors, warnings };
 }
 
-module.exports = { validateFlow };
+module.exports = { validateFlow, stepKeyErrors };

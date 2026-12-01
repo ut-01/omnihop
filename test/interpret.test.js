@@ -139,6 +139,7 @@ const loadMoreStallFlow = {
       kind: 'repeat',
       times: 6,
       untilGone: '#load-more',
+      allowNoopAdvance: true,
       settle: { selector: '#results', timeoutMs: 300 },
       body: [
         {
@@ -164,7 +165,7 @@ test('a "Load More" control that never disables still stops once nothing new app
 
     // 3 initial + 3 appended by the one real batch = 6 unique items. The 3rd click is
     // a no-op (batch exhausted); the loop should stop right there, well short of 6.
-    assert.strictEqual(stats.repeatIterations, 3, 'should stop once a page-turn yields nothing new, not run all 6 times');
+    assert.strictEqual(stats.repeatIterations, 2, 'should stop once a page-turn yields nothing new, not run all 6 times');
     assert.strictEqual(stats.foreachIterations, 6, 'should visit each of the 6 real cards exactly once');
     assert.deepStrictEqual(stats.errors, []);
   });

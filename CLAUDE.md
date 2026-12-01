@@ -49,8 +49,10 @@ headlessly against a local fixture. Verification of a real site is still done by
 Exit codes matter — they are the scheduled-job contract. `play` exits non-zero with a
 distinct code per cause (`src/constants.js#EXIT_CODE`, checked in this priority order):
 `10` drift `BROKEN`, `11` any `SELECTOR_UNRESOLVED`, `14` any `ASSERT_FAILED` (an `assert`
-step's check failed — the page rendered fine but its state/data didn't match), `13`
-aborted mid-run, `12` zero actions ran. `verify` stays plain 0/1 — it never touches the
+step's check failed — the page rendered fine but its state/data didn't match), `15` data
+suspect, `13` any other step error (`page-turn-failed`, `WAIT_TIMEOUT`, ...) or an aborted
+run, `12` zero actions ran. A step failing outside every loop is reported the same way:
+`runFlow` records it and only rejects for a malformed flow or an empty list. `verify` stays plain 0/1 — it never touches the
 fingerprint and is meant for a human reading the per-step report, not an automated branch.
 
 ## Architecture
@@ -215,12 +217,23 @@ don't "simplify" them away):
 - `repeat` never re-checks `untilGone` *between* iterations — only the advance action itself
   reporting "nothing to click" ends the loop. Checking between iterations dropped the last
   page of every site.
-- `repeat` also ends early when its nested `foreach` reports no genuinely new items for a
-  whole iteration (reusing the same same-first-item/count comparison `foreachProgress`
-  already makes for "Load More" dedup) — covers an advance control that stays present and
-  enabled forever instead of vanishing/disabling, which `untilGone` cannot detect on its own.
-- `settle` (content under a selector must change) exists for SPAs that swap the list in
-  place, where Playwright has nothing to auto-wait on.
+- `repeat` also ends early when its nested `foreach` finds no unread rows - this covers an
+  advance control that stays present and enabled forever (with `allowNoopAdvance`; without
+  it, an enabled control that produces no new rows is the `page-turn-failed` step error).
+- Page turns and "Load More" dedup are judged by **row identity** (`src/waits.js`:
+  `identityColumns`, `resumeList`, `waitForPageTurn`), never by "some text changed": a
+  ticking price satisfied a text comparison before the page had turned. Identity is the
+  composite of stable extract columns (text first), whole-row text when none is distinct;
+  columns that change without a page turn are excluded, and values that never hold still
+  never count as a turn. `settle`'s text check remains only for a repeat with no list to
+  compare.
+- Lists are never read on a single look (`waits.waitForSteadyList`): placeholders, rows
+  still arriving and transient duplicate DOMs were all observed. A list shorter than
+  `expectedCount` (or than the previous page) waits longer.
+- Quiet windows are deliberately three sizes (`quietMs` with xhr/fetch traffic,
+  `DOM_QUIET_MS` without, `ITEM_QUIET_MS` inside one item); one size everywhere made a
+  100-row list take a minute. The advance click skips its own quiet wait because the
+  page-turn wait watches the same load.
 - Delays are applied only when a real page load happened, not around every click.
 - `runAssert` reports every outcome (pass and fail, not just fail) through two channels
   kept deliberately separate from each other: the synchronous `options.onAssert(result)`
@@ -228,8 +241,7 @@ don't "simplify" them away):
   and the `assert-passed`/`assert-failed` `EVENT`s in `src/log.js`'s existing `--log=json`
   NDJSON stream for anything out-of-process (a CI step, an n8n Execute Command node).
   Both fire from inside `runAssert`'s own try/catch, before a failing assert's error is
-  thrown — deliberately not routed through `handleError`'s generic `step-failed` path,
-  which only runs for a step nested under a `repeat`/`foreach` body.
+  thrown — deliberately not routed through `handleError`'s generic `step-failed` path.
 
 ### The "Check" button (assert)
 

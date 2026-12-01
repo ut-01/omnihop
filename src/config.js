@@ -80,6 +80,9 @@ const {
   RESOLVE_WAIT_MS,
   SETTLE_TIMEOUT_MS,
   HEADLESS_PROBE_TIMEOUT_MS,
+  QUIET_MS,
+  MIN_DELAY_MS,
+  MAX_DELAY_MS,
 } = require('./constants');
 
 const CONFIG_FILENAME = 'omnihop.config.json';
@@ -138,12 +141,19 @@ const DEFAULTS = {
   },
 
   timeouts: {
-    // All three come from constants.js, where each carries the comment explaining the
+    // All of these come from constants.js, where each carries the comment explaining the
     // real failure it fixed. Do not restate those reasons here; do not change the values
     // here - change them there, or override them per-run through a config layer.
     resolveWaitMs: RESOLVE_WAIT_MS,
     settleMs: SETTLE_TIMEOUT_MS,
     probeMs: HEADLESS_PROBE_TIMEOUT_MS,
+    quietMs: QUIET_MS,
+  },
+
+  // The politeness delay after a real page load, picked at random from this range.
+  delays: {
+    minMs: MIN_DELAY_MS,
+    maxMs: MAX_DELAY_MS,
   },
 
   repeat: {
@@ -224,6 +234,10 @@ const TYPES = {
   'timeouts.resolveWaitMs': { type: 'number' },
   'timeouts.settleMs': { type: 'number' },
   'timeouts.probeMs': { type: 'number' },
+  'timeouts.quietMs': { type: 'number' },
+
+  'delays.minMs': { type: 'number' },
+  'delays.maxMs': { type: 'number' },
 
   'repeat.defaultTimes': { type: 'number' },
   'repeat.maxTimes': { type: 'number' },
@@ -583,6 +597,11 @@ function validate(config) {
   for (const [dottedPath, spec] of Object.entries(TYPES)) {
     validateLeaf(dottedPath, getAt(config, dottedPath), spec);
   }
+  if (config.delays.minMs > config.delays.maxMs) {
+    throw new Error(
+      `config value "delays.minMs" (${config.delays.minMs}) exceeds "delays.maxMs" (${config.delays.maxMs}).`
+    );
+  }
   if (config.repeat.defaultTimes > config.repeat.maxTimes) {
     throw new Error(
       `config value "repeat.defaultTimes" (${config.repeat.defaultTimes}) exceeds "repeat.maxTimes" `
@@ -693,6 +712,8 @@ function loadConfig({
   const config = deepClone(DEFAULTS);
   const layers = ['defaults'];
   const warnings = [];
+  // Left unset until after the layers, to know whether one of them chose it.
+  config.delays.minMs = undefined;
 
   // Layer 2 - omnihop.config.json.
   const explicitPath = configPath || (env && env[ENV_CONFIG_PATH]) || null;
@@ -739,6 +760,13 @@ function loadConfig({
   if (cliOverrides) {
     mergeLayer(config, cliOverrides, 'command line');
     if (!layers.includes('cli')) layers.push('cli');
+  }
+
+  // Nobody asked for a minimum delay, so lowering only the maximum takes it down too
+  // rather than failing on a default the user never set.
+  if (config.delays.minMs === undefined) {
+    const { maxMs } = config.delays;
+    config.delays.minMs = Number.isFinite(maxMs) ? Math.min(DEFAULTS.delays.minMs, maxMs) : DEFAULTS.delays.minMs;
   }
 
   validate(config);

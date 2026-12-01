@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Row numbers restart on every page</title></head>
+<body>
+  <table><tbody></tbody></table>
+  <button id="next1">Next</button>
+  <script>
+    // The first extracted column (td.name) is a counter that reads 1..3 on BOTH pages.
+    const body = document.querySelector('tbody');
+    const next = document.getElementById('next1');
+    function render(letter) {
+      body.innerHTML = [1, 2, 3]
+        .map((i) => `<tr><td class="name">${i}</td><td class="price">${letter}${i}</td></tr>`).join('');
+    }
+    next.addEventListener('click', () => setTimeout(() => { render('B'); next.disabled = true; }, 200));
+    render('A');
+  </script>
+</body>
+</html>

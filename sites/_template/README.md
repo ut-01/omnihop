@@ -218,7 +218,8 @@ Five step kinds, nestable:
 { "kind": "repeat",
   "times": 5,                        // hard cap
   "untilGone": "<selector>",         // stop once this is missing/disabled
-  "settle": { "selector": "..." },   // this content must change before the next iteration
+  "settle": { "selector": "...", "timeoutMs": 10000 }, // see "How a repeat knows the page turned"
+  "allowNoopAdvance": false,         // true: the last page's control stays enabled and does nothing
   "body": [ ... ] }
 
 { "kind": "foreach",
@@ -249,16 +250,84 @@ Unlike `extract`, a failed `assert` **always** fails the run - see "Assertions" 
 
 ### Waits, timing and optional fields
 
-The toolbar's **Wait** button adds this to the action step recorded just before it:
+Any step may carry these keys. They override every config file, environment and
+command-line setting:
 
 ```jsonc
-"waitFor": { "selector": "ul#results", "state": "visible", "timeoutMs": 30000 }
+{ "timeoutMs": 20000,        // wait for this step's own target (action, extract, foreach, assert);
+                             // on an action it also bounds the wait for it to be clickable
+  "pauseMs": 1000,           // fixed extra pause after the step
+  "waitFor": {               // what must happen after the step - a timeout FAILS the step
+    "selector": "ul#results", // looked up on the whole page (the detail tab for detail steps)
+    "state": "visible",      // "visible" | "hidden" | "changed" (text differs from before the step)
+    "timeoutMs": 30000 },    // default: timeouts.settleMs
+  "comment": "..." }         // free text; "note" and "description" work too
 ```
 
-`state` is `visible` or `hidden` from the toolbar; `changed` can be written by hand. The
-selector is looked up on the whole page. Steps also accept `timeoutMs` (time limit for the
-step) and `pauseMs` (a fixed pause). An `extract` step accepts `"optional": true` when the
-field may be empty in every row without making the data suspect.
+The toolbar's **Wait** button adds a `visible` or `hidden` `waitFor` to the action step
+recorded just before it; `changed` is written by hand. An `extract` step accepts
+`"optional": true` when the field may be empty in every row without making the data
+suspect.
+
+A misspelt or unknown step key (`timeoutMS`, `waitfor`) is an error, in `validate` and
+before a run starts. So are a `timeoutMs` of `0`, a negative or non-numeric duration, and
+`timeoutMs` on a `repeat` (use `settle.timeoutMs`).
+
+### What replay waits for by itself
+
+- **After an action**, until the requests it started have finished and the content has
+  stopped changing. How long "stopped" is depends on what is happening: `timeouts.quietMs`
+  (500) when the page is fetching data, 150ms for a change with no request behind it, and
+  about 20ms inside one list item, where only that item is watched. An action with no
+  visible effect costs 20-100ms. The wait is bounded by `timeouts.settleMs` and only warns
+  (`quiet-timeout`); after the first such timeout, later iterations of that step barely
+  wait.
+- **Before reading a list**, until its row count and values hold still (or the count alone,
+  three times as long, for live data) and it is not blank or "Loading..." rows. A list
+  with fewer rows than `expectedCount` - or, when that is absent, than the previous page -
+  must hold for three times `quietMs`, so set `expectedCount` for lists that fill in
+  slowly. Running out of time warns (`list-unsteady`).
+- **Before reading a field**, up to 2s for blank text to fill in the first time; later
+  rows get up to 400ms (always after an action on that row, otherwise within a 2s budget
+  per field per list), so a legitimately empty column stays cheap.
+
+A render started by a bare timer, with no request and no immediate change, cannot be seen
+coming: put a `waitFor` on the step that triggers it.
+
+The config keys behind this, settable in `omnihop.config.json`, the environment or a
+site's `flow.config`: `timeouts.resolveWaitMs`, `timeouts.settleMs`, `timeouts.quietMs`,
+and `delays.minMs` / `delays.maxMs` (the random pause after a real page load, 500-1500;
+lowering only the maximum lowers the minimum with it).
+
+### How a repeat knows the page turned
+
+When a `repeat` body reads a list (`foreach`) and then advances, the next iteration starts
+only once the list shows **new rows that hold still**. Rows are identified by the
+extracted fields together: text fields first, numbers only if the text cannot tell rows
+apart, and the whole row's text if no field can. Fields seen changing on their own (live
+prices) are ignored, as are relative times such as "5m ago". Extract at least one stable
+text value (name, ID, title) - a list whose only values are live numbers cannot be paged
+reliably.
+
+A list that grows ("Load More") resumes after the rows already read, recognising them even
+if some have changed (warning `list-changed`) or new ones were inserted above. If the new
+list repeats or outgrows the old one without continuing it, every row is read again and
+`list-restart` warns of possible duplicates.
+
+`settle.timeoutMs` bounds the wait for a turn; `settle.selector` is only consulted by a
+repeat with no list to compare (including a list with no text, or one read after the
+advance action). If no new rows appear in time:
+
+| `untilGone` control | Outcome |
+|---|---|
+| gone or disabled | normal end of the loop |
+| still enabled | step error `page-turn-failed` |
+| still enabled, with `"allowNoopAdvance": true` on the repeat | warning `advance-no-op`; the loop ends |
+
+Set `allowNoopAdvance` only for a site whose "Next" or "Load More" stays enabled on the
+last page and does nothing: from the outside that is the same as pagination breaking
+part-way, which the flag would also hide. Hitting `times` while there are more rows to
+read warns `truncated`.
 
 ### Checking a hand edit: `validate`
 
@@ -303,11 +372,9 @@ interpreter itself:
   for every other step kind - the "custom code" then lives in whatever is consuming that
   stream (an n8n Code node reacting to a parsed line), not inside omnihop.
 
-`onAssert` fires **before** a failing assert's error is thrown, so it still reports the
-result even for a bare page-scoped `assert` with no enclosing `repeat`/`foreach` - a
-top-level step's error is otherwise uncaught in `interpret.js` today (any step kind, not
-just `assert`), so `play()`/`verify()` themselves reject in that shape; catch them the
-same way you would any other flow-crashing error.
+`onAssert` fires **before** a failing assert's error is thrown. A failed step outside any
+`repeat`/`foreach` ends the run and is reported like any other step error (in the run
+record, with its exit code); `play()`/`verify()` do not reject for it.
 
 ### Secrets in `fill` steps
 

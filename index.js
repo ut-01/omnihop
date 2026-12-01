@@ -69,6 +69,11 @@ function configOverridesFrom(options = {}) {
       resolveWaitMs: options.resolveWaitMs,
       settleMs: options.settleMs,
       probeMs: options.probeMs,
+      quietMs: options.quietMs,
+    },
+    delays: {
+      minMs: options.minDelayMs,
+      maxMs: options.maxDelayMs,
     },
     repeat: {
       // `times` also seeds repeat.defaultTimes, same as cli.js's `--times` does via
@@ -108,6 +113,9 @@ function runFlowOptionsFrom(config) {
   return {
     resolveWaitMs: config.timeouts.resolveWaitMs,
     settleTimeoutMs: config.timeouts.settleMs,
+    quietMs: config.timeouts.quietMs,
+    minDelayMs: config.delays.minMs,
+    maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
     repeatMaxTimes: config.repeat.maxTimes,
     chromiumArgs: config.browser.args,

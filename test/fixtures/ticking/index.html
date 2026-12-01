@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Live prices, slow page turn</title></head>
+<body>
+  <table><tbody id="rows"></tbody></table>
+  <button id="next1">Next</button>
+  <script>
+    // Query knobs, so one fixture covers every pagination shape:
+    //   pages, size      how much data there is
+    //   delay            ms between the Next click and the rows being replaced
+    //   tick             ms between price updates (0 = static prices)
+    //   tickrow          'all', or the index of the single row whose price moves
+    //   mode             'disable' (Next disabled on the last page),
+    //                    'noop'    (Next stays enabled, does nothing on the last page),
+    //                    'stuck'   (Next stays enabled, never does anything)
+    //   loading          1 = show a "Loading..." row while the next page is fetched
+    const q = new URLSearchParams(location.search);
+    const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+    const PAGES = num('pages', 4), SIZE = num('size', 5), DELAY = num('delay', 1500);
+    const TICK = num('tick', 600), TICKROW = q.get('tickrow') || '2';
+    const MODE = q.get('mode') || 'disable';
+    const body = document.getElementById('rows');
+    const next = document.getElementById('next1');
+    let page = 1, busy = false, n = 0;
+
+    function render() {
+      body.innerHTML = '';
+      for (let i = 0; i < SIZE; i += 1) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="name">P${page}-R${i}</td><td class="price">${100 + i}</td>`;
+        body.appendChild(tr);
+      }
+      if (MODE === 'disable') next.disabled = page === PAGES;
+    }
+
+    next.addEventListener('click', () => {
+      if (MODE === 'stuck' || busy || page === PAGES) return;
+      busy = true;
+      if (q.get('loading')) body.innerHTML = '<tr><td class="name">Loading...</td><td class="price"></td></tr>';
+      setTimeout(() => { page += 1; busy = false; render(); }, DELAY);
+    });
+
+    if (TICK) {
+      setInterval(() => {
+        n += 1;
+        body.querySelectorAll('td.price').forEach((td, i) => {
+          if (TICKROW === 'all' || Number(TICKROW) === i) td.textContent = String(1000 + n * 10 + i);
+        });
+      }, TICK);
+    }
+    render();
+  </script>
+</body>
+</html>

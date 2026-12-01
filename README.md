@@ -182,8 +182,11 @@ These optional keys control timing on a step:
 | Key | Meaning |
 |---|---|
 | `waitFor` | `{ "selector": "...", "state": "visible", "timeoutMs": 30000 }`. `state` is `visible`, `hidden` or `changed`. The **Wait** button writes `visible` or `hidden`; add `changed` by hand |
-| `timeoutMs` | Time limit for this step, in milliseconds |
-| `pauseMs` | A fixed pause for this step, in milliseconds |
+| `timeoutMs` | How long to wait for this step's own element, in milliseconds. Must be above 0. Not used on `repeat` |
+| `pauseMs` | A fixed pause after this step, in milliseconds |
+| `allowNoopAdvance` | On a `repeat`: `true` if the next-page button stays enabled on the last page and does nothing |
+
+A misspelt or unknown step key stops `validate` and `play` with a message.
 
 A field step (`extract`) also accepts `"optional": true`: the field may be empty in every
 row without making the data suspect.
@@ -226,10 +229,18 @@ field that is not a password field (a user name, for example) needs the `anyFiel
   next is tried and a warning is logged. That warning is often the first sign that the
   website changed.
 - Elements that are clicked or typed into must be visible.
-- Lists that fill in slowly are re-read until the item count stops changing.
+- After each action, replay waits until the page has stopped loading and changing. Lists are
+  read once they stop changing and are not just "Loading..." rows, and a blank field is
+  given a moment to fill in.
+- A new page is recognised by new rows in the list, judged by the fields you extract, so a
+  price that keeps updating is not mistaken for a new page. Extract at least one value that
+  stays put, such as a name.
 - A link that opens an item's own page is opened in a new tab, so the list is not lost.
   Items that change the page without a real link are clicked in the same tab; if the list
   then comes back shorter, that loop stops with a warning.
+- If the next-page button is still enabled but no new rows appear, the run fails. For a
+  site whose last button does nothing, add `"allowNoopAdvance": true` to the `repeat`.
+  Reaching `times` with more rows available logs a `truncated` warning.
 - **Repeat pages** runs 5 times unless you change `times`. It stops sooner when the
   next-page button is missing or disabled, or when a page brings no new items.
 - A short random pause follows each real page load.
@@ -277,13 +288,13 @@ Scheduled jobs can act on the exit code of `play` without reading the log.
 | `10` | The drift check says `BROKEN` |
 | `11` | A step could not find its element |
 | `12` | The run did nothing |
-| `13` | The run was stopped early after too many failures in a row |
+| `13` | A step failed (for example a `waitFor` timeout or a page that did not turn), or the run was stopped early |
 | `14` | A check (`assert`) failed |
 | `15` | Data suspect: a field is empty everywhere, or the row count dropped sharply. The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
 
 When several of `10` to `15` apply, the first in this order is used: `10`, `11`, `14`,
-`15`, `13`, `12`. Codes `11` and `14` are reported for steps inside a loop; a step that fails
-outside every loop stops the run with `1`.
+`15`, `13`, `12`. A step that fails outside every loop ends the run and is reported with
+the same codes.
 
 `verify` exits with `0` (passed) or `1` (not passed). It passes only if every step works
 using its first choice of selector. `play` warns when a flow has never passed.
@@ -308,7 +319,7 @@ file.
 | `sitesDir` | `./sites` | Where recordings are kept |
 | `timeouts.resolveWaitMs` | `8000` | How long to wait for an element to be found |
 | `timeouts.settleMs` | `10000` | How long to wait for a list to change or stop changing |
-| `timeouts.quietMs` | `500` | How long the page must stay quiet to count as settled |
+| `timeouts.quietMs` | `500` | How long a page that is loading data must stay quiet to count as settled (changes without loading need less) |
 | `timeouts.probeMs` | `10000` | Time limit for the test of whether a site needs a visible browser |
 | `delays.minMs`, `delays.maxMs` | `500`, `1500` | Range of the random pause between page loads |
 | `repeat.defaultTimes` | `5` | Repeat count for blocks that do not set `times` |
