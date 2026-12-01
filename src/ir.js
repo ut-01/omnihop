@@ -2,7 +2,8 @@
 //
 // Turns the raw recording into flow.json.
 //
-// Structure comes entirely from IN-BAND markers: pressing R or F is itself a recorded
+// Structure comes entirely from IN-BAND markers: pressing "Repeat pages" (R) or "For
+// each item" (F) is itself a recorded
 // action, so its position in the stream is exact by construction. A stack turns those
 // markers into nested blocks, which is what makes `F` inside `R` - the shape every real
 // paginated careers site has - work at all. The previous implementation walked a flat
@@ -44,7 +45,7 @@ function splitOverlayEvents(events) {
 // marker seen in the action stream claims the next entry here.
 function splitFieldEvents(events) {
   return events
-    .filter((event) => event.type === 'field')
+    .filter((event) => event.type === 'field' && !event.armed && !event.cancelled)
     .map((event) => ({ key: event.key || null, rel: event.rel || [], tag: event.tag || null, text: event.text || null }));
 }
 
@@ -67,6 +68,85 @@ function splitAssertEvents(events) {
       tag: event.tag || null,
       text: event.text || null,
     }));
+}
+
+// Pairs each pick marker with what was picked. The overlay announces every pick with an
+// id when the button is pressed (`armed`), and the result or cancellation carries the
+// same id: the n-th marker is the n-th announcement, so a pick that was given up on, or
+// whose cancel message was lost in a navigation, can never take a later pick's result.
+// Recordings made before ids existed have no announcements and pair in plain order.
+function pickQueue(events, type) {
+  const own = events.filter((event) => event.type === type);
+  const arms = own.filter((event) => event.armed);
+  const byId = arms.length > 0;
+  const inOrder = own.filter((event) => !event.cancelled);
+  let n = 0;
+  return {
+    byId,
+    next() {
+      if (!byId) return { payload: inOrder[n++] };
+      const arm = arms[n++];
+      const results = arm ? own.filter((event) => !event.armed && event.id === arm.id) : [];
+      return {
+        payload: results.find((event) => !event.cancelled),
+        cancelled: results.some((event) => event.cancelled),
+      };
+    },
+  };
+}
+
+const isBlockStep = (step) => step.kind === 'repeat' || step.kind === 'foreach';
+
+// The action step a wait belongs to: the one recorded just before the press. Field and
+// check steps are looked past (they are not actions). An empty block defers to the block
+// around it - `crossedBlock` says the wait therefore runs once, before the loop. A block
+// that has already CLOSED is a dead end: attaching inside it would silently turn "wait
+// after the loop" into "wait on every iteration".
+function findWaitTarget(stack) {
+  for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
+    const { body } = stack[depth];
+    for (let i = body.length - 1; i >= 0; i -= 1) {
+      if (isBlockStep(body[i])) return { step: null, afterBlock: true };
+      if (body[i].kind === 'action') return { step: body[i], crossedBlock: depth < stack.length - 1 };
+    }
+  }
+  return { step: null, afterBlock: false };
+}
+
+function attachWait(stack, { payload, cancelled }, warnings) {
+  const warn = (type, message) => warnings.push({ type, message });
+  if (!payload) {
+    if (!cancelled) warn('wait-without-pick', '"Wait" was pressed but no element was picked; skipped');
+    return;
+  }
+  const selector = (payload.selectors || [])[0];
+  if (!selector) {
+    warn('wait-unaddressable', 'the element picked for "Wait" cannot be found reliably; skipped');
+    return;
+  }
+  const target = findWaitTarget(stack);
+  if (!target.step) {
+    if (target.afterBlock) {
+      warn('wait-after-block', `"Wait" for ${selector} was pressed right after a block was closed; skipped. Press "Wait" before closing the block, or after a later step.`);
+    } else {
+      warn('wait-without-step', `"Wait" for ${selector} has no earlier step to follow; skipped. Click or type something first, then press "Wait".`);
+    }
+    return;
+  }
+  if (target.crossedBlock) {
+    warn('wait-moved-before-block', `"Wait" for ${selector} was pressed before any step in the block, so it is attached to the step before the block and runs only once`);
+  }
+  if (payload.inItem) {
+    warn('wait-inside-item', `"Wait" for ${selector} points at an element inside one item, but replay looks for it on the whole page; check this step`);
+  }
+  if (target.step.waitFor) {
+    warn('wait-replaced', `a second "Wait" on the same step replaced ${target.step.waitFor.selector} with ${selector}`);
+  }
+  target.step.waitFor = {
+    selector,
+    state: payload.state === 'hidden' ? 'hidden' : 'visible',
+    timeoutMs: payload.timeoutMs,
+  };
 }
 
 // overlay.js's currentCheckPayload() -> flow.json's `check` shape (src/interpret.js's
@@ -102,7 +182,7 @@ function takeBodyEvent(queue, action, warnings) {
       if (skipped.length) {
         warnings.push({
           type: 'scope-realigned',
-          message: `dropped ${skipped.length} unmatched in-page observation(s) before "${nameFilterValue(action.selector) || action.name}"`,
+          message: `skipped ${skipped.length} extra click(s) noticed on the page before "${nameFilterValue(action.selector) || action.name}"`,
         });
       }
       return queue.shift();
@@ -111,7 +191,7 @@ function takeBodyEvent(queue, action, warnings) {
   if (queue.length) {
     warnings.push({
       type: 'scope-uncertain',
-      message: `could not match "${nameFilterValue(action.selector) || action.name}" to an in-page observation; treating it as a page-level step`,
+      message: `could not tell whether "${nameFilterValue(action.selector) || action.name}" happened inside the item; it is treated as a step on the whole page`,
     });
   }
   return null;
@@ -181,7 +261,7 @@ function markDetailSteps(block, listUrl, urlAfterBlock, warnings) {
   else {
     warnings.push({
       type: 'foreach-does-not-return',
-      message: 'the per-item steps navigate to a detail page and never come back to the list; replay will open each detail in its own tab',
+      message: 'the steps for one item open another page and never come back to the list; replay will open each item\'s page in its own tab',
     });
   }
 
@@ -210,7 +290,7 @@ function finalizeForeach(block, warnings) {
     // same thing N times. Almost always a scope-detection failure rather than intent.
     warnings.push({
       type: 'foreach-without-item-steps',
-      message: `a foreach has no per-item steps - every iteration would repeat identical page-level actions. Re-record this block.`,
+      message: 'a "For each item" block has no steps that use the item, so every round would do the same thing. Record this block again.',
     });
   }
 
@@ -248,14 +328,26 @@ function finalizeRepeat(block) {
   return out;
 }
 
+// Closes a "For each item" block into the block around it. One finished with nothing in
+// it was started by mistake (or on the wrong list) and is left out. Recordings without
+// pick ids keep it, so they fold as they always did.
+function closeForeach(open, parent, warnings) {
+  if (open.__byId && !open.body.length) {
+    warnings.push({ type: 'foreach-discarded', message: 'a "For each item" block was finished without any steps, so it was left out' });
+    return;
+  }
+  parent.body.push(finalizeForeach(open, warnings));
+}
+
 function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const warnings = [];
   const scopeBlocks = splitOverlayEvents(overlayEvents);
   let nextScopeBlock = 0;
-  const fieldEvents = splitFieldEvents(overlayEvents);
-  let nextFieldEvent = 0;
-  const assertEvents = splitAssertEvents(overlayEvents);
-  let nextAssertEvent = 0;
+  const itemArms = overlayEvents.filter((event) => event.type === 'F' && event.phase === 'armed');
+  let nextItemArm = 0;
+  const fieldPicks = pickQueue(overlayEvents, 'field');
+  const assertPicks = pickQueue(overlayEvents, 'assert');
+  const waitPicks = pickQueue(overlayEvents, 'wait');
 
   const rootSteps = [];
   const stack = [{ kind: 'root', body: rootSteps }];
@@ -267,6 +359,9 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
     if (!action) continue;
 
     if (isOverlayAction(action, MARKER_PREFIX)) {
+      // Only a click presses a toolbar button. A key press, fill or check on a toolbar
+      // control carries the same name but means nothing.
+      if (action.name !== 'click') continue;
       const marker = parseMarker(action, MARKER_PREFIX);
       if (!marker) continue;
 
@@ -276,7 +371,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         } else if (marker.phase === 'end') {
           const open = top();
           if (open.kind !== 'repeat') {
-            warnings.push({ type: 'unbalanced-marker', message: 'R was closed without being open; ignored' });
+            warnings.push({ type: 'unbalanced-marker', message: '"Repeat pages" was turned off without being on; ignored' });
           } else {
             stack.pop();
             top().body.push(finalizeRepeat(open));
@@ -287,12 +382,20 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
 
       if (marker.kind === 'F') {
         if (marker.phase === 'arm') {
-          const scopeBlock = scopeBlocks[nextScopeBlock];
+          let scopeBlock;
+          if (itemArms.length) {
+            const arm = itemArms[nextItemArm++];
+            scopeBlock = arm && scopeBlocks.find((b) => b.scope.id === arm.id);
+            // Cancelled before an item was picked: no block was ever opened.
+            if (!scopeBlock && arm && overlayEvents.some((e) => e.type === 'F' && e.phase === 'cancel' && e.id === arm.id)) continue;
+          } else {
+            scopeBlock = scopeBlocks[nextScopeBlock];
+            nextScopeBlock += 1;
+          }
           if (!scopeBlock) {
-            warnings.push({ type: 'f-without-scope', message: 'F was pressed but no container/item pair was captured; those steps stay un-looped' });
+            warnings.push({ type: 'f-without-scope', message: '"For each item" was pressed but no list and item were picked; those steps are not repeated' });
             continue;
           }
-          nextScopeBlock += 1;
           stack.push({
             kind: 'foreach',
             body: [],
@@ -303,17 +406,18 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
             // Where the list lives, so a step recorded elsewhere is recognisable as a
             // detail-page step.
             __listUrl: entry.url,
+            __byId: itemArms.length > 0,
           });
         } else if (marker.phase === 'close') {
           const open = top();
           if (open.kind !== 'foreach') {
-            warnings.push({ type: 'unbalanced-marker', message: 'F was closed without being open; ignored' });
+            warnings.push({ type: 'unbalanced-marker', message: '"For each item" was finished without being started; ignored' });
           } else {
             stack.pop();
             // `entry.url` here is where the browser was when F was pressed to close -
             // i.e. whether the recording had made it back to the list.
             markDetailSteps(open, open.__listUrl, entry.url, warnings);
-            top().body.push(finalizeForeach(open, warnings));
+            closeForeach(open, top(), warnings);
           }
         }
         continue;
@@ -324,26 +428,28 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         // A field selector has nothing to be relative to outside a foreach body - the
         // in-page toolbar already hides the field buttons unless one is open, but a
         // hand-edited action log or a race during recording could still get here.
-        if (open.kind !== 'foreach') {
+        const outside = open.kind !== 'foreach';
+        const pick = outside && !fieldPicks.byId ? {} : fieldPicks.next();
+        if (pick.cancelled && !pick.payload) continue;
+        if (outside) {
           warnings.push({
             type: 'field-outside-foreach',
-            message: `field "${marker.label}" was picked outside a foreach body; ignored`,
+            message: `field "${marker.label}" was picked while "For each item" was off; ignored`,
           });
           continue;
         }
-        const payload = fieldEvents[nextFieldEvent];
+        const { payload } = pick;
         if (!payload) {
           warnings.push({
             type: 'field-without-pick',
-            message: `field "${marker.label}" was armed but no pick was captured; skipped`,
+            message: `"+ Field" was used for "${marker.label}" but no element was picked; skipped`,
           });
           continue;
         }
-        nextFieldEvent += 1;
-        if (!payload.rel.length) {
+        if (!(payload.rel || []).length) {
           warnings.push({
             type: 'field-unaddressable',
-            message: `field "${marker.label}" could not be given a stable selector; skipped`,
+            message: `field "${marker.label}" cannot be found reliably; skipped`,
           });
           continue;
         }
@@ -362,21 +468,19 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
       }
 
       if (marker.kind === 'assert' && marker.phase === 'pick') {
-        const payload = assertEvents[nextAssertEvent];
+        const { payload, cancelled } = assertPicks.next();
         if (!payload) {
-          warnings.push({
-            type: 'assert-without-pick',
-            message: 'an assert was armed but no target/value was captured; skipped',
-          });
+          if (!cancelled) {
+            warnings.push({ type: 'assert-without-pick', message: '"Check" was started but nothing was picked; skipped' });
+          }
           continue;
         }
-        nextAssertEvent += 1;
         // A `url` check has nothing to pick (see splitAssertEvents/buildAssertCheck) -
         // every other check type needs at least one selector candidate to be useful.
-        if (payload.checkType !== 'url' && !payload.selectors.length) {
+        if (payload.checkType !== 'url' && !(payload.selectors || []).length) {
           warnings.push({
             type: 'assert-unaddressable',
-            message: 'an assert target could not be given a stable selector; skipped',
+            message: 'the element picked for "Check" cannot be found reliably; skipped',
           });
           continue;
         }
@@ -387,6 +491,11 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         const step = { kind: 'assert', scope: 'page', check: buildAssertCheck(payload) };
         if (payload.checkType !== 'url') step.selectors = payload.selectors;
         top().body.push(step);
+        continue;
+      }
+
+      if (marker.kind === 'wait' && marker.phase === 'pick') {
+        attachWait(stack, waitPicks.next(), warnings);
         continue;
       }
 
@@ -431,15 +540,20 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
     open.body.push(step);
   }
 
+  // Where a "Wait" pressed at this point would go - record.js asks mid-recording, so the
+  // toolbar can refuse one that would be thrown away.
+  const waitTarget = findWaitTarget(stack);
+
   // Anything still open when recording ended: close it so the flow is still usable,
   // and say so rather than dropping the steps.
   while (stack.length > 1) {
     const open = stack.pop();
     warnings.push({
       type: 'unclosed-block',
-      message: `${open.kind === 'repeat' ? 'R' : 'F'} was never closed before the browser was shut; closing it at the end of the recording`,
+      message: `"${open.kind === 'repeat' ? 'Repeat pages' : 'For each item'}" was still on when the browser was closed; it was ended at the last step`,
     });
-    top().body.push(open.kind === 'repeat' ? finalizeRepeat(open) : finalizeForeach(open, warnings));
+    if (open.kind === 'repeat') top().body.push(finalizeRepeat(open));
+    else closeForeach(open, top(), warnings);
   }
 
   return {
@@ -451,6 +565,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
       steps: rootSteps,
     },
     warnings,
+    waitTarget,
   };
 }
 

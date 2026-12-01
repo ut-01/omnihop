@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Record a browser flow once in a real Chromium window, mark its loops with two on-page
+Record a browser flow once in a real Chromium window, mark its loops with on-page
 buttons, and get a `flow.json` that replays unattended (e.g. from cron) with no LLM in the
 loop. Built for paginated listing pages: repeat over pages, foreach over the cards on each
 page, optionally open each card's detail.
@@ -49,8 +49,10 @@ headlessly against a local fixture. Verification of a real site is still done by
 Exit codes matter — they are the scheduled-job contract. `play` exits non-zero with a
 distinct code per cause (`src/constants.js#EXIT_CODE`, checked in this priority order):
 `10` drift `BROKEN`, `11` any `SELECTOR_UNRESOLVED`, `14` any `ASSERT_FAILED` (an `assert`
-step's check failed — the page rendered fine but its state/data didn't match), `13`
-aborted mid-run, `12` zero actions ran. `verify` stays plain 0/1 — it never touches the
+step's check failed — the page rendered fine but its state/data didn't match), `15` data
+suspect, `13` any other step error (`page-turn-failed`, `WAIT_TIMEOUT`, ...) or an aborted
+run, `12` zero actions ran. A step failing outside every loop is reported the same way:
+`runFlow` records it and only rejects for a malformed flow or an empty list. `verify` stays plain 0/1 — it never touches the
 fingerprint and is meant for a human reading the per-step report, not an automated branch.
 
 ## Architecture
@@ -75,12 +77,29 @@ because it can neither inject the overlay nor run in api mode.
    one is itself a recorded action. Its meaning is carried in the button's `aria-label`
    (`playright:R:start`, `playright:F:arm`, …), which Playwright turns into the accessible
    name inside the recorded selector. Stream position is therefore exact by construction —
-   no cross-channel correlation, no timing assumptions.
+   no cross-channel correlation, no timing assumptions. **Only a `click` action is a
+   marker**; any other action on a toolbar control is dropped. Window-capture listeners
+   keep the overlay's noise out of the recording: clicks on non-marker chrome (panel text,
+   padding) and the second click of a double-click are swallowed, and key events on chrome
+   are stopped *without* `preventDefault`, so keyboard activation records one click and no
+   `press`. Both read the real target via `composedPath()`.
 3. **Pick payloads, out-of-band** via `exposeBinding('__pwEvent')` — which container, which
-   item, and per-step "was this inside the current item" observations. Safe only because
+   item, per-step "was this inside the current item" observations, and field / assert /
+   wait picks. Every F, field, Check and Wait press is announced with an id (`armed`) and
+   answered by one result or cancellation carrying it; `ir.js#pickQueue` matches the n-th
+   marker to the n-th announcement, so an abandoned pick (even one whose cancel was lost)
+   never takes a later result. Recordings without ids pair in plain order, unchanged.
+   `abandonPick()` is the one way a pick is given up (Escape, closing its panel, another
+   tool); Check and Wait refuse rather than replace an F pick. While F is picking its
+   marker is `playright:ui:F:cancel`. Safe only because
    the overlay enforces at most one `F` in flight, and because `ir.js` cross-checks each
    pairing against the action's own accessible name (`looksLikeSameTarget`, plus a
    3-deep lookahead so one missed observation self-heals).
+
+Toolbar captions are plain language and differ from the internal names used in markers,
+code and `flow.json`: "Repeat pages" = `R`, "For each item" = `F`, "Check" = `assert`,
+"Wait" = `waitFor`. Rewording captions, tooltips or toasts is safe; the `playright:`
+aria-labels are not (old recordings depend on them). Settings is a single gear icon.
 
 The in-page half lives under `src/ui/`: `overlay.html` (markup, `data-pr-*` hooks, no inline
 styles), `overlay.css` (all styling, mounted as a real stylesheet), `overlay.js` (chrome, the
@@ -121,6 +140,14 @@ passed to `openPicker(instruction, stage)`. Invariants:
 - A single-click commit calls the stage's commit with the **raw** element, exactly as
   before; only the stepper can hand over another level. An item level other than
   `chooseItem`'s own choice is committed with `chooseItem(el, parent, { pinned: true })`.
+- The toolbar, its panels, the settings panel and the toast must not hide each other:
+  strip and panels float in `.pr-extras` beside the button row (so nothing moves the
+  row; they scroll when short of room), the settings panel opens beside the row, toasts
+  go to the opposite side, and the level panel is drawn above everything. Each light-DOM
+  layer is a host with its own shadow root and `:host` `!important` rules, so page CSS
+  cannot restyle it. Playwright's recorder UI (`x-pw-glass`) is hidden with a constructed
+  stylesheet, because `hideToolbar` is dropped by the protocol. A page's modal `<dialog>`
+  makes the toolbar inert (documented limitation).
 - Stepper buttons are `playright:ui:level:*` markers (dropped by `ir.js`'s `ui` no-op) and
   the panel carries `data-playright-chrome` so `observe()` ignores it.
 - Stepper keys are stopped on a **window** capture listener: Playwright's recorder listens
@@ -149,7 +176,8 @@ Folds the action stream + markers through a **stack** of open blocks, which is w
 `F` inside `R` (the real-world shape) work. Detail-page steps are detected purely from the
 URL each action was recorded at — no extra channel — and tagged `opensDetail` /
 `returnsToList` / `scope: 'detail'`. Unbalanced or unclosed markers are closed with a
-warning rather than dropping steps.
+warning rather than dropping steps. A `foreach` finished with an empty body is left out
+(`foreach-discarded`) in recordings that carry pick ids.
 
 `finalizeRepeat` nominates the loop's early-exit control (`untilGone`) only when the last
 body step is a page-scoped **click** — anything else (e.g. a trailing `fill`) would make
@@ -189,12 +217,23 @@ don't "simplify" them away):
 - `repeat` never re-checks `untilGone` *between* iterations — only the advance action itself
   reporting "nothing to click" ends the loop. Checking between iterations dropped the last
   page of every site.
-- `repeat` also ends early when its nested `foreach` reports no genuinely new items for a
-  whole iteration (reusing the same same-first-item/count comparison `foreachProgress`
-  already makes for "Load More" dedup) — covers an advance control that stays present and
-  enabled forever instead of vanishing/disabling, which `untilGone` cannot detect on its own.
-- `settle` (content under a selector must change) exists for SPAs that swap the list in
-  place, where Playwright has nothing to auto-wait on.
+- `repeat` also ends early when its nested `foreach` finds no unread rows - this covers an
+  advance control that stays present and enabled forever (with `allowNoopAdvance`; without
+  it, an enabled control that produces no new rows is the `page-turn-failed` step error).
+- Page turns and "Load More" dedup are judged by **row identity** (`src/waits.js`:
+  `identityColumns`, `resumeList`, `waitForPageTurn`), never by "some text changed": a
+  ticking price satisfied a text comparison before the page had turned. Identity is the
+  composite of stable extract columns (text first), whole-row text when none is distinct;
+  columns that change without a page turn are excluded, and values that never hold still
+  never count as a turn. `settle`'s text check remains only for a repeat with no list to
+  compare.
+- Lists are never read on a single look (`waits.waitForSteadyList`): placeholders, rows
+  still arriving and transient duplicate DOMs were all observed. A list shorter than
+  `expectedCount` (or than the previous page) waits longer.
+- Quiet windows are deliberately three sizes (`quietMs` with xhr/fetch traffic,
+  `DOM_QUIET_MS` without, `ITEM_QUIET_MS` inside one item); one size everywhere made a
+  100-row list take a minute. The advance click skips its own quiet wait because the
+  page-turn wait watches the same load.
 - Delays are applied only when a real page load happened, not around every click.
 - `runAssert` reports every outcome (pass and fail, not just fail) through two channels
   kept deliberately separate from each other: the synchronous `options.onAssert(result)`
@@ -202,10 +241,9 @@ don't "simplify" them away):
   and the `assert-passed`/`assert-failed` `EVENT`s in `src/log.js`'s existing `--log=json`
   NDJSON stream for anything out-of-process (a CI step, an n8n Execute Command node).
   Both fire from inside `runAssert`'s own try/catch, before a failing assert's error is
-  thrown — deliberately not routed through `handleError`'s generic `step-failed` path,
-  which only runs for a step nested under a `repeat`/`foreach` body.
+  thrown — deliberately not routed through `handleError`'s generic `step-failed` path.
 
-### The recording overlay's third sigil: `A` (assert)
+### The "Check" button (assert)
 
 `src/ui/overlay.js`'s assert button follows the exact same one-shot arm → pick → capture
 shape the "+ Field" mechanism (Phase 3.2) already uses — chosen deliberately over
@@ -217,6 +255,23 @@ pairs marker-click with payload FIFO-style (same queue field's `splitFieldEvents
 into `{ kind: 'assert', check: {...} }` instead of `{ kind: 'extract' }`. "Found" / "not
 found" / "multiple found" in the dropdown are UI sugar over `count` `gte 1` / `eq 0` /
 `gt 1` — there is no separate check type for them in `flow.json` or `interpret.js`.
+
+### The "Wait" button (`waitFor`)
+
+Same arm → pick → capture shape as assert. The toggle (`playright:ui:wait-toggle`) and the
+two controls (`playright:ui:wait-state`, `playright:ui:wait-timeout`) are dropped `ui`
+markers; "Pick element" carries the fixed `playright:wait:pick`. The payload is
+`{ type: 'wait', id, state: 'visible'|'hidden', timeoutMs, selectors, inItem }` (timeout at
+most 600 s). The toolbar asks Node (`{ type: 'wait', query: true }`, answered from
+`buildFlow().waitTarget`) and withdraws the pick when it would be discarded. `ir.js`
+puts `waitFor: { selector, state, timeoutMs }` on the **preceding action step**
+(`selector` is a page-level CSS selector that was unique at pick time).
+
+Block boundaries (`findWaitTarget`): extract/assert steps are looked past; a wait first
+thing inside a block attaches to the step before the block (`wait-moved-before-block`); a
+wait right after a closed block is skipped (`wait-after-block`) rather than pushed into
+the loop; with no earlier action it is skipped (`wait-without-step`). A pick inside the
+current item warns (`wait-inside-item`) because the selector is page-level.
 
 ### Trust gates: `src/verify.js` and `src/drift.js`
 

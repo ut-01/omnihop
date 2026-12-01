@@ -1,147 +1,423 @@
 # omnihop
 
-*Bind a working once. Press two sigils into its seams. Let it wake and walk alone, every
-dawn, needing no further counsel from you.*
+Record a browser task once, then replay it on a schedule.
 
-Wrought first for the harvesting of listings behind gates such as paginated
-product-search pages — set the wards you desire, press the Sigil of Recurrence across the
-turning pages, press the Sigil of the Legion across each card in the crowd, and the
-working congeals into a `flow.json`: a bound grimoire fit to be summoned on a schedule.
-What it does at the appointed hour is fixed and mute — no spirit deliberates, no oracle is
-consulted; it walks the same steps it was shown.
+You click through a website in a real browser window and mark which parts repeat. omnihop
+saves what you did to a file called `flow.json`. Replaying that file needs no person and no
+AI model: it does the same steps every time and writes the data you picked to CSV or JSON.
 
+It is built mainly for list pages split over several pages, such as search results: go
+through every page, visit every item on each page, and optionally open each item.
+
+## Install
+
+You need Node.js 20 or newer (running the tests needs Node.js 21 or newer).
+
+```bash
+npm install
+npx playwright install chromium
+npm link          # optional: makes the `omnihop` command available
 ```
+
+Without `npm link`, use `node src/cli.js <command>` wherever this page says
+`omnihop <command>`. `record`, `verify`, `play`, `emit`, `list` and `run` also have npm
+scripts, for example `npm run play -- --id=example`.
+
+## Quick start
+
+```bash
 omnihop record --id=example --url="https://example.com/search?category=electronics"
-omnihop verify --id=example   # replay headed, per-step report
-omnihop play   --id=example   # headless; what a schedule runs
-omnihop list
-
-# no install (npm link / global install) yet? the npm scripts work the same way:
-npm run record -- --id=example --url="https://example.com/search?category=electronics"
+omnihop verify --id=example   # replay in a visible browser and report on every step
+omnihop play   --id=example   # replay in the background; this is what you schedule
+omnihop list                  # see everything you have recorded
 ```
 
-The rite of first binding, and the reference for what the grimoire's pages may contain,
-live at [sites/_template/README.md](sites/_template/README.md). **R** is the Sigil of
-Recurrence — press to open the loop, press again to seal it. **F** is the Sigil of the
-Legion — press once, then point at the vessel that holds the many, then point at one of
-the many itself. Neither pointing touches the living page; both are shadow-gestures upon
-its skin, so no false step during the binding can strand you mid-working.
+`--id` is a name you choose. Everything for that recording is kept in `sites/<id>/`.
 
-## The shape of the working
+## Recording
 
-Playwright's own familiar, summoned with `recorderMode: 'api'`, streams each gesture as
-both a structured omen and the line of code it would become, its true-names (selectors)
-drawn from Playwright's own naming-craft. Nothing here reads raw script back into meaning,
-and nothing here invents its own path through the page's bones by position alone — which
-is precisely why one working walks unaltered across `shop-a.example.com` and its
-counterpart `shop-b.example.com`, where a path drawn by position would not survive the
-crossing.
+`record` opens a browser with a small toolbar. Use the website as usual, press the toolbar
+buttons where needed, and close the window when you are done. omnihop then replays the
+recording once to check that it works.
 
-Three currents carry the working, and each is trusted only with what it is suited to
-carry:
-
-| Current | What it bears | Why it can be trusted |
+| Button | What it does | How to use it |
 |---|---|---|
-| The familiar's own stream (`recorderMode: 'api'`) | every gesture, in true order, with its true-name | the order is the familiar's own, not reconstructed |
-| The two sigils, pressed **within** the stream | where each loop opens and where it seals | the press is itself a recorded gesture, so its place in the stream is exact by nature, not inferred |
-| The pointing-rites, bound **outside** the stream | which vessel, which one-of-many, which gestures belong to each | at most one Legion-working is ever open at a time; each pairing is cross-checked against the gesture's own spoken name |
+| **Repeat pages** | Runs some steps once per page | Press it, do the steps for one page, end with the click that goes to the next page, press it again |
+| **For each item** | Runs some steps once per item in a list | Press it, click the whole list, click one item in it, do the steps for one item, press it again |
+| **Check** | Makes a replay fail if the page looks wrong | Choose what to check, press **Pick element**, click the element. A URL check has a **Use this URL** button instead |
+| **Wait** | Pauses a replay until something appears or disappears | Do a step, press **Wait**, choose "appears" or "disappears" and a time limit (30 seconds unless you change it, at most 600), press **Pick element**, click the element |
 
-The grimoire proper is `flow.json` — it alone is authoritative. `flow.js` is a mirror cast
-for mortal eyes, remade fresh at every binding and never itself invoked.
+The toolbar starts in the top-right corner. The gear button moves it to any corner and
+switches it between vertical and horizontal. You can also drag it by its handle. All
+buttons work from the keyboard (Tab, then Enter or Space), and key presses on the toolbar
+are not recorded. Playwright's own recorder toolbar is hidden while you record.
 
-The search for a true-name does not glance once and trust what it sees — it watches every
-candidate against one shared hourglass, because counting (`locator.count()`) does not wait
-the way an action does; a list that grows its rows before it fills them would otherwise
-fail in the instant between. A target must also stand **visible** and **unmistaken** — a
-thing present but hidden is what curdles into a thirty-second stillness at the end.
+In logs, code and `flow.json`, **Repeat pages** is called `R` or `repeat`, **For each item**
+is `F` or `foreach`, **Check** is `assert`, and **Wait** is `waitFor`.
 
-Every gesture keeps **several candidate true-names, ranked**, never just one — ranked by
-how well they endure, not by how precisely they describe (`li.card` outlives
-`li.card.sc-9f8a1b`, whose tail is remade at every deploy). The working takes the first
-name that still answers, and murmurs a warning when it must fall past the first choice —
-the earliest word that the page beyond has changed its shape.
+Tips:
 
-## The bones of the house
+- Clicks you make while picking an element are not sent to the website.
+- Use the toolbar buttons, not keyboard letters. Typing `f` or `r` is recorded as an
+  ordinary key press.
+- Put **Repeat pages** around **For each item** to go through every item on every page.
+- After picking one item, omnihop shows how many items it found. If the number is wrong,
+  press **For each item** again straight away, before doing anything else, and start over.
+- Do not write selectors by hand while recording. They come from what you click.
 
-| Path | What dwells there |
+### Saving data
+
+While **For each item** is on, a **+ Field** button appears. Press it, type a column name
+(for example "Title" or "Price"), press Enter or **Add**, then click that value inside the
+current item. Each item becomes one row. Fields can only be picked inside an item.
+
+If a field cannot be found for some item, that cell is left empty. Rows that are empty in
+every column are dropped. If some items normally lack a field, add `"optional": true` to
+its `extract` step in `flow.json`, so that an empty column is not treated as suspect.
+
+### Checks
+
+You can check that an element is there, is not there, or appears more than once; that its
+text is exactly or contains some value; that an attribute has a value; or that the page
+address is or contains the current one. A failed check fails the run.
+
+### Waits
+
+A wait is attached to the action recorded just before you press **Wait**.
+
+- Do a click or type something first. With no earlier step, the toolbar refuses the wait.
+- The toolbar also refuses a wait right after you finish a block. Press it before
+  finishing the block, or after your next step.
+- A wait pressed at the start of a block, before any step in it, is attached to the step
+  before the block and runs once. omnihop warns you.
+- The element is looked up on the whole page. If you pick something inside one item,
+  omnihop warns you.
+- To wait for something to disappear, it must be on screen while you pick it.
+
+### Picking something you cannot click
+
+Some elements are completely covered by what is inside them, such as a table row covered by
+its cells. In that case, or when a pick looks doubtful, a small panel opens. Use
+**Parent** and **Child** (or the up and down arrow keys) to choose the right level, then
+**Use** (or Enter). Escape closes the panel so you can click again. Shift-click opens the
+panel for any element.
+
+### Cancelling
+
+While the toolbar is waiting for you to click an element, press **Escape** to cancel
+(twice if the small panel above is open). Pressing another toolbar button or closing the
+panel also cancels. The one exception: **Check** and **Wait** will not interrupt an
+unfinished **For each item** pick; finish or cancel it first. Pressing **For each item**
+again while picking cancels it. The **+ Field** box has its own **Cancel** button.
+
+### Undoing mistakes
+
+There is no undo button.
+
+- A wrong list or item: press **For each item** again before doing anything else. A block
+  with no steps is left out.
+- **Repeat pages** pressed by mistake: press it again, then delete the empty `repeat` block
+  from `flow.json`.
+- Any other wrong step: close the window and delete the step from `flow.json`, then run
+  `omnihop validate --id=<id>`. Or record again with the same `--id`, which replaces the
+  recording.
+
+### If the check after recording fails
+
+`record` replays the new flow once. If a step fails, or only works with a backup selector,
+the command exits with `1` and the flow is marked as not verified. Read the report to find
+the step. Then edit `flow.json` (for example, move the selector that works to the top of
+its list, or delete a stray step) or record again, and run `omnihop verify --id=<id>` until
+it passes. `play` still runs an unverified flow, with a warning.
+
+## Commands
+
+| Command | What it does |
 |---|---|
-| `src/record.js` | the hand that drives the familiar; the three currents above |
-| `src/ui/` + `src/ui-bundle.js` | the two sigils and the picker that swallows the click before the page ever feels it (lives inside the page itself, mounted in a shadow root) |
-| `src/ir.js` | gesture-stream and sigil-marks, folded through a stack of open blocks, into `flow.json` |
-| `src/interpret.js` | the one that walks `flow.json` back to life (`action` / `repeat` / `foreach`) |
-| `src/candidates.js` | the ranked search for true-names, with its warnings when it must fall back |
-| `src/generalize.js` | strips away `[name="..."i]` so one card's name answers for all its kin |
-| `src/verify.js` | walks a working once and judges whether it is fit to be trusted unattended |
-| `src/drift.js` | keeps the fingerprint of each walking; exits with a curse (non-zero) when a true-name has died |
-| `src/emit.js` | turns `flow.json` back into a readable `.js` — for mortal eyes only |
+| `record --id <id> --url <url>` | Record a new flow, then check it |
+| `verify --id <id>` | Replay in a visible browser and report on each step. Does not change the saved site fingerprint |
+| `play --id <id>` | Replay for real: write output, check for site changes, set the exit code |
+| `accept --id <id>` | Approve the latest data as the new normal after a "data suspect" result |
+| `run --all` | Play every recorded site. `--tag <name>` limits it, `--concurrency <n>` runs several at once |
+| `list` | List sites with their status and last run. `--porcelain` gives plain tab-separated lines |
+| `tag --id <id> --add <name>` | Add a tag (`--remove <name>` removes one) |
+| `validate --id <id>` | Check the structure of `flow.json` without opening a browser |
+| `emit --id <id>` | Write `flow.js`, a readable copy of the flow. It is never run |
+| `init` | Create `omnihop.config.json` plus a commented reference file. `--force` overwrites |
+| `config --id <id>` | Show the settings that apply to a site and where they came from |
 
-## What the working cannot yet do
+Common options:
 
-- **Descending into one item's own page can unmake the list behind it.** After the
-  working steps into item *i*'s own chamber, whatever was gathered by "load more" may be
-  gone on return. This is a fault of the house being visited, not of the working, and
-  cannot be mended in general; the working notices the shrinking and says so, rather than
-  walking indexes that no longer exist.
-- **No familiar Inspector watches while the binding happens.** `recorderMode: 'api'`
-  cannot share the stage with Playwright's own Inspector and its hovering glow, so the
-  two sigils' own overlay must carry every word of feedback alone.
-- **A per-item chamber opened in its own sundered space is expected and kept alive** —
-  that is precisely what keeps the list from being lost — but a page that tears open such
-  a space *of its own will* during the binding (`target="_blank"`, `window.open`) is only
-  noted and warned of, never re-walked at replay.
-- `context._enableRecorder` is a thing Playwright keeps but does not name in its own
-  `types.d.ts` — a borrowed key, not a granted one. Proven true against
-  `playwright-core@1.62.1`; should that familiar be replaced with a newer one, the trials
-  in `test/` must be run again before anything else is trusted.
+| Option | Meaning |
+|---|---|
+| `--headless[=true\|false]` | Hide the browser. Default is off for `record` and `verify`, on for `play` unless the site needs a visible browser |
+| `--requires-headed[=true\|false]` | `record` and `verify`: say whether the site needs a visible browser instead of testing for it |
+| `--times <n>` | Override how many times every **Repeat pages** block runs. Values above `repeat.maxTimes` (50) are rejected |
+| `--out <path>` | `play` and `verify`: where to write data. A `.json` ending gives JSON, otherwise CSV |
+| `--sites-dir <path>` | Where recordings are kept (default `./sites`) |
+| `--security=<path>` | Approvals file for secrets and local pages (default `~/.omnihop/security.json`) |
+| `--clear-tracking` | `record`: delete cookies and site storage before and after recording |
+| `--display <auto\|off\|:N>`, `--screen <WxHxD>` | Linux machines without a screen: control the virtual display (Xvfb) |
+| `--disable-dev-shm-usage`, `--disable-gpu`, `--no-sandbox` | Extra browser switches for containers. Use `--no-sandbox` only if you must |
+| `--log <text\|json>` | Plain log lines, or one JSON object per line |
 
-## Deployment in containers
+`omnihop --help` lists everything.
 
-A `Dockerfile` is provided for running flows in headless container environments (Docker,
-Kubernetes, cron on cloud runners). It ships the Chromium browser and system dependencies,
-so no additional setup is needed beyond `docker build`.
+## The flow file
 
-### Building
+`sites/<id>/flow.json` is the only file that controls a replay. You can edit it by hand;
+run `omnihop validate --id=<id>` afterwards. The full format is described in
+[sites/_template/README.md](sites/_template/README.md).
 
-```bash
-docker build -t omnihop:latest .
+Steps can be nested:
+
+- `action`: one click, key press, typed value and so on
+- `repeat`: run the steps inside once per page
+- `foreach`: run the steps inside once per list item
+- `extract`: save one field of the current item
+- `assert`: check something on the page
+
+These optional keys control timing on a step:
+
+| Key | Meaning |
+|---|---|
+| `waitFor` | `{ "selector": "...", "state": "visible", "timeoutMs": 30000 }`. `state` is `visible`, `hidden` or `changed`. The **Wait** button writes `visible` or `hidden`; add `changed` by hand |
+| `timeoutMs` | How long to wait for this step's own element, in milliseconds. Must be above 0. Not used on `repeat` |
+| `pauseMs` | A fixed pause after this step, in milliseconds |
+| `allowNoopAdvance` | On a `repeat`: `true` if the next-page button stays enabled on the last page and does nothing |
+
+A misspelt or unknown step key stops `validate` and `play` with a message.
+
+A field step (`extract`) also accepts `"optional": true`: the field may be empty in every
+row without making the data suspect.
+
+### Passwords and other secrets
+
+Everything you type while recording is saved as plain text in `flow.json` and in
+`last-recording.actions.json`. For a typed value you want to keep out of the file, replace
+it in `flow.json` with `{{env:NAME}}`. At replay time the value is read from the
+environment variable `NAME`, and the run stops early if it is missing. Remember that the
+raw recording file still holds the original text.
+
+A flow file alone cannot decide where a secret is sent. Each secret must also be approved,
+in `~/.omnihop/security.json` or in a file given with `--security=<path>`:
+
+```json
+{
+  "env": {
+    "NAME": [
+      "https://example.com",
+      { "origin": "https://login.example.org", "anyField": true }
+    ]
+  },
+  "allowFileUrls": false
+}
 ```
 
-### Running a scheduled flow
+- A plain address allows the secret to be typed only into password fields on that site.
+- `{ "origin": ..., "anyField": true }` allows any field on that site.
+- Local `file:` pages work only if `allowFileUrls` is `true` and the flow's `startUrl` is
+  also a `file:` address.
 
-The image runs as a non-root user (`pwuser`) for security. A typical cron entry on a
-cloud runner would be:
+**Updating an older setup:** if you already use `{{env:NAME}}`, add each name and the sites
+that may receive it to the approvals file before the next scheduled run. A name used in a
+field that is not a password field (a user name, for example) needs the `anyField` form.
 
-```bash
-# Replay flow 'example' every day at 3 AM UTC, exit non-zero if the flow is broken.
-0 3 * * * docker run --rm omnihop:latest play --id=example
-```
+## How replay stays reliable
 
-The image already has `/dev/shm` and GPU disabled by default where needed for most
-container platforms. If you encounter Chromium crashes due to small `/dev/shm` or need
-GPU support:
+- Each step keeps several ways to find its element, best first. If the first fails, the
+  next is tried and a warning is logged. That warning is often the first sign that the
+  website changed.
+- Elements that are clicked or typed into must be visible.
+- After each action, replay waits until the page has stopped loading and changing. Lists are
+  read once they stop changing and are not just "Loading..." rows, and a blank field is
+  given a moment to fill in.
+- A new page is recognised by new rows in the list, judged by the fields you extract, so a
+  price that keeps updating is not mistaken for a new page. Extract at least one value that
+  stays put, such as a name.
+- A link that opens an item's own page is opened in a new tab, so the list is not lost.
+  Items that change the page without a real link are clicked in the same tab; if the list
+  then comes back shorter, that loop stops with a warning.
+- If the next-page button is still enabled but no new rows appear, the run fails. For a
+  site whose last button does nothing, add `"allowNoopAdvance": true` to the `repeat`.
+  Reaching `times` with more rows available logs a `truncated` warning.
+- **Repeat pages** runs 5 times unless you change `times`. It stops sooner when the
+  next-page button is missing or disabled, or when a page brings no new items.
+- A short random pause follows each real page load.
+- Three failed steps in a row stop the run.
+- When a step fails inside a loop, a screenshot and the page's HTML are saved in
+  `sites/<id>/failures/`.
 
-```bash
-# Disable /dev/shm usage (useful in Docker with --shm-size=1g or similar tight limits)
-docker run --rm omnihop:latest play --id=example --disable-dev-shm-usage
+## Output files
 
-# Enable GPU if available (remove the default --disable-gpu equivalent)
-docker run --rm omnihop:latest play --id=example --disable-gpu=false
-```
+By default, data goes to `sites/<id>/output.csv`. Nothing is written if the flow saves no
+fields or finds no rows.
 
-### Exit codes
+| File | When it is written |
+|---|---|
+| `<name>.<ext>` | The good output of a `play` run |
+| `<name>.rejected.<ext>` | Data from a failed run, kept for inspection. The previous good output stays as it was |
+| `<name>.verify.<ext>` | Data from `verify`, so that checking a flow never replaces real output |
 
-Scheduled jobs rely on the exit code contract. `play` exits non-zero on any of the cases
-below, each with its own distinct code (`src/constants.js#EXIT_CODE`) so a caller can
-branch on *why* a run failed without parsing stdout. When more than one applies at once,
-the first match (top to bottom) wins:
+With `output.mode` set to `append`, rows from every run are collected in
+`output.records.jsonl` and the output file shows all of them. Set `output.dedupeKey` to the
+field names that identify a row, so a newer copy replaces the older one.
+
+## Detecting problems
+
+**Site changes ("drift").** After each `play`, omnihop counts how many elements the loops
+and the next-page button match, and compares that with the last good run. If something that
+matched before now matches nothing, or no items were processed, the run is `BROKEN`. A drop
+of more than half is a warning. A broken run does not replace the saved counts, so it keeps
+failing until fixed. Every run is also logged in `history.jsonl`.
+
+**Suspect data.** A run is marked "data suspect" when a field that is not marked optional
+is empty in every row, or the number of rows drops sharply compared with the last accepted
+run
+(`quality.maxRowDropRatio`, default `0.5`). The previous good output is kept. If the new
+result is correct, run `omnihop accept --id=<id>` to approve it as the new baseline.
+
+## Exit codes
+
+Scheduled jobs can act on the exit code of `play` without reading the log.
 
 | Code | Meaning |
 |-----:|---|
-| `10` | **`BROKEN` drift check** — the flow's selectors or structure have changed significantly enough that the run is no longer trustworthy. The previous fingerprint is held (not updated), so the job stays in a broken state until fixed. |
-| `11` | **`SELECTOR_UNRESOLVED`** — a step could not resolve any of its selector candidates; the site changed structurally and the flow could not proceed. |
-| `13` | **Aborted** — the run stopped early due to consecutive failures exceeding the error budget (`MAX_CONSECUTIVE_ERRORS`, default 3). |
-| `12` | **Zero actions ran** — the flow executed no steps at all (usually a startup failure). |
-| `0`  | Success — the fingerprint is updated with the new counts. |
+| `0` | Success |
+| `1` | The command could not run or stopped on an error (for example, no flow, bad settings, a missing secret) |
+| `10` | The drift check says `BROKEN` |
+| `11` | A step could not find its element |
+| `12` | The run did nothing |
+| `13` | A step failed (for example a `waitFor` timeout or a page that did not turn), or the run was stopped early |
+| `14` | A check (`assert`) failed |
+| `15` | Data suspect: a field is empty everywhere, or the row count dropped sharply. The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
 
-`verify` uses plain `0`/`1`, since it never touches the fingerprint and is meant for a
-human reading the per-step report, not an automated branch.
+When several of `10` to `15` apply, the first in this order is used: `10`, `11`, `14`,
+`15`, `13`, `12`. A step that fails outside every loop ends the run and is reported with
+the same codes.
+
+`verify` exits with `0` (passed) or `1` (not passed). It passes only if every step works
+using its first choice of selector. `play` warns when a flow has never passed.
+
+## Settings
+
+Settings are applied in this order, and later ones win:
+
+1. Built-in defaults
+2. `omnihop.config.json` (searched for in the current folder, then the folders above it)
+3. Environment variables
+4. The `config` object inside a site's `flow.json`
+5. Command-line options
+6. Keys on an individual step
+
+Each setting has one environment variable, made from its name: `timeouts.settleMs` becomes
+`REPLAYRIGHT_TIMEOUTS_SETTLE_MS`. `REPLAYRIGHT_CONFIG_PATH` points to a specific config
+file.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `sitesDir` | `./sites` | Where recordings are kept |
+| `timeouts.resolveWaitMs` | `8000` | How long to wait for an element to be found |
+| `timeouts.settleMs` | `10000` | How long to wait for a list to change or stop changing |
+| `timeouts.quietMs` | `500` | How long a page that is loading data must stay quiet to count as settled (changes without loading need less) |
+| `timeouts.probeMs` | `10000` | Time limit for the test of whether a site needs a visible browser |
+| `delays.minMs`, `delays.maxMs` | `500`, `1500` | Range of the random pause between page loads |
+| `repeat.defaultTimes` | `5` | Repeat count for blocks that do not set `times` |
+| `repeat.maxTimes` | `50` | Highest repeat count allowed |
+| `output.path` | `sites/{id}/output.csv` | Where data goes; `{id}` is the site name |
+| `output.format` | `auto` | `auto` (from the file ending), `csv` or `json` |
+| `output.mode` | `overwrite` | `overwrite` or `append` |
+| `output.dedupeKey` | none | Field names that identify a row in `append` mode |
+| `quality.strict` | `true` | Strict data quality checking |
+| `quality.maxRowDropRatio` | `0.5` | Row drop that makes data suspect |
+| `browser.args` | `[]` | Extra browser switches |
+| `display.mode`, `display.screen` | `auto`, `1920x1080x24` | Virtual display on Linux |
+| `profile.persist` | `true` | Keep the browser profile between recordings |
+| `profile.clearTracking` | `false` | Delete cookies and storage around a recording |
+| `profile.dir` | none | Folder for the recording profile |
+| `log.format` | `text` | `text` or `json` |
+
+## Not supported yet
+
+- **Logins at replay.** Every replay starts with a fresh browser. Cookies and logins saved
+  while recording are not used. The `profile.*` settings affect recording only.
+- **Browser settings at replay.** `browser.channel`, `browser.viewport`,
+  `browser.userAgent`, `browser.locale`, `browser.timezoneId` and `browser.proxy` are
+  accepted in the config but not applied. Only `browser.args` is.
+- **Extra tabs opened by the website** during recording are not replayed.
+- **Pop-up dialogs that block the page** (an HTML `<dialog>` opened as modal) also block the
+  omnihop toolbar. Close the dialog to use the toolbar again; you cannot pick elements
+  inside an open modal dialog.
+- Playwright's own recording inspector and toolbar are not shown; the omnihop toolbar
+  gives the feedback instead.
+
+## Running on a schedule
+
+Run `play` from cron or any job runner and act on the exit code:
+
+```bash
+0 3 * * * cd /path/to/omnihop && node src/cli.js play --id=example
+```
+
+A `Dockerfile` based on Playwright's image is included. It runs as a non-root user and
+copies the program and `sites/` into the image:
+
+```bash
+docker build -t omnihop:latest .
+docker run --rm -v "$PWD/sites:/app/sites" omnihop:latest play --id=example
+```
+
+The mounted folder must be writable by the container's user, so that output and history
+survive the container.
+
+## Using it from Node
+
+`require('omnihop')` provides `record`, `verify`, `play`, `list` and `loadFlow` as async
+functions that return data.
+
+## How it works
+
+```
+record.js  ->  ir.js  ->  flow.json  ->  interpret.js
+```
+
+Recording uses Playwright's built-in recorder (started with `recorderMode: 'api'`), which
+reports each action together with a selector based on what the element is, such as its
+role and name. Selectors based on an element's position on the page are mainly backups.
+
+Information reaches omnihop in three ways:
+
+1. **Actions**, in the order they happened.
+2. **Toolbar presses.** A press is itself a recorded action, labelled with a hidden name
+   starting `playright:`, so its place in the order is exact. These names must never
+   change, because old recordings contain them.
+3. **Picked elements** (list, item, field, check, wait), sent separately by the page and
+   matched to the actions.
+
+| Path | Contents |
+|---|---|
+| `src/record.js` | Runs the recording session |
+| `src/ui/`, `src/ui-bundle.js` | The toolbar and element picker that run inside the page |
+| `src/ir.js` | Turns the recording into `flow.json` |
+| `src/interpret.js` | Replays `flow.json` |
+| `src/candidates.js` | Finds elements from the ranked selector lists |
+| `src/generalize.js` | Turns one item's selector into one that matches all items |
+| `src/verify.js` | Decides whether a flow is safe to schedule |
+| `src/drift.js` | Detects site changes |
+| `src/output.js` | Writes CSV and JSON |
+| `src/config.js` | Settings |
+| `src/emit.js` | Writes the readable `flow.js` |
+
+Files kept for each site in `sites/<id>/`: `flow.json`, `flow.js`,
+`last-recording.actions.json` (the raw recording), `fingerprint.json` and `history.jsonl`
+(drift), `runs/` (one report per run), `failures/`, and the output files.
+
+## Development
+
+```bash
+npm test
+```
+
+The tests use local pages in `test/fixtures/`. omnihop depends on an internal Playwright
+function (`context._enableRecorder`), checked against Playwright 1.62.1. After upgrading
+Playwright, run the tests before trusting new recordings.

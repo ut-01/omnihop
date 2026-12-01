@@ -1,7 +1,7 @@
 // overlay.js
 //
 // Everything that runs INSIDE the recorded page: overlay chrome, the click-swallowing
-// picker, and R/F marker wiring. Concatenated after selectors.js (whose pure
+// picker, and the toolbar's marker wiring. Concatenated after selectors.js (whose pure
 // cssPath/chooseItem/etc. functions this file calls) into the one script string
 // src/ui-bundle.js hands to `context.addInitScript({ content })`, which - unlike a
 // Chrome content script - runs in the page's MAIN world, so it can call the
@@ -34,20 +34,18 @@ function installOverlay(config, html, css) {
   // a layer's own capture handler; without recognising the layer here, a click on it
   // (e.g. the picker armed while an F body is open) would be reported as a genuine
   // per-item body event instead of being swallowed as chrome noise.
-  const isOurs = (el) => !!(el && el.closest && el.closest('#' + OVERLAY_ID + ', [data-playright-chrome]'));
+  // Walks out through shadow roots, since closest() stops at each boundary and every
+  // piece of chrome renders inside one.
+  const isOurs = (el) => {
+    for (let node = el; node && node.closest; node = node.getRootNode().host) {
+      if (node.closest('#' + OVERLAY_ID + ', [data-playright-chrome]')) return true;
+    }
+    return false;
+  };
 
-  // Reads a --pr-z-* tier off the toolbar's :host custom properties (see overlay.css)
-  // so light-DOM layers like the picker share one source of truth instead of a second
-  // hardcoded number that can silently drift out of tier order. Only meaningful once
-  // `host` is attached to the document (mount() runs before any layer that calls this).
-  function zTier(name, fallback) {
-    if (!host.isConnected) return fallback;
-    const value = getComputedStyle(host).getPropertyValue(name).trim();
-    return value || fallback;
-  }
 
-  // Same bridge as zTier(), generalized to any --pr-chrome-* token - lets the
-  // light-DOM picker/settings panels (ensureChromeStyle() below) draw colours,
+  // Reads a --pr-* token off the toolbar's :host custom properties, so that the
+  // light-DOM picker/settings panels (chromeCss() below) draw colours,
   // radius and shadow from the SAME :host custom properties overlay.css declares
   // for the toolbar itself, instead of a second hardcoded copy of the same values
   // that can silently drift out of sync with the toolbar's own look.
@@ -89,7 +87,9 @@ function installOverlay(config, html, css) {
   const rBtn = shadow.querySelector('[data-pr="r-btn"]');
   const fBtn = shadow.querySelector('[data-pr="f-btn"]');
   const aBtn = shadow.querySelector('[data-pr="a-btn"]');
+  const wBtn = shadow.querySelector('[data-pr="w-btn"]');
   const settingsBtn = shadow.querySelector('[data-pr="settings-btn"]');
+  const extras = shadow.querySelector('[data-pr="extras"]');
 
   // The aria-label IS the accessible name, which is what Playwright's own selector
   // generator keys a role-based locator off - so a press of this button is recorded
@@ -104,42 +104,48 @@ function installOverlay(config, html, css) {
   // `ui` marker regardless of phase) - toggling the assert panel open/closed is not
   // itself a replayable step, unlike the pick-target/capture buttons inside it.
   aBtn.setAttribute('aria-label', PREFIX + 'ui:assert-toggle');
+  wBtn.setAttribute('aria-label', PREFIX + 'ui:wait-toggle');
   settingsBtn.setAttribute('aria-label', PREFIX + 'ui:settings');
 
   // `title` is plain human-readable hover copy - independent of aria-label, which
   // must stay byte-identical to the playright:*  marker strings the recorder keys
   // off. Safe to word however's clearest, and updated alongside every state change
   // below so the tooltip never lags behind what the button will actually do next.
-  const TITLE_R = { closed: 'Start a repeat block (R)', open: 'End the repeat block (R)' };
+  const TITLE_R = {
+    closed: 'Repeat pages: press before the steps to repeat on every page',
+    open: 'Stop repeating: press after the step that goes to the next page',
+  };
   const TITLE_F = {
-    idle: 'Arm: pick the repeating container (F)',
-    parent: 'Click the container that holds the repeating items',
-    item: 'Click one repeating item inside the container',
-    body: 'Close the per-item block (F)',
-    bodyDetached: 'Still inside the per-item block - close it (F)',
+    idle: 'For each item: choose a list, then do the same steps on every item in it',
+    parent: 'Click the list or grid that holds the items (press again to cancel)',
+    item: 'Click one item inside that list (press again to cancel)',
+    body: 'Finish: press after the last step for one item',
+    bodyDetached: 'Still working on one item. Press to finish',
   };
   rBtn.title = TITLE_R.closed;
   fBtn.title = TITLE_F.idle;
-  aBtn.title = 'Add an assertion (A)';
-  settingsBtn.title = 'Settings (position and orientation)';
+  aBtn.title = 'Check: make a replay fail if the page does not look as expected';
+  wBtn.title = 'Wait: after the last step, wait for something to appear or disappear';
+  settingsBtn.title = 'Settings: move or rotate this toolbar';
 
   function paint(btn, active) {
     btn.classList.toggle('is-active', active);
   }
 
-  // "R open · F open" - a persistent at-a-glance answer to "what's still open",
+  // A persistent at-a-glance answer to "what's still open",
   // recomputed after every rOpen/fState change below instead of tracked separately,
   // so it can never drift from the state that actually drives the buttons.
   function updateOpenStrip() {
     const parts = [];
-    if (rOpen) parts.push('R open');
-    if (fState !== 'idle') parts.push('F open');
+    if (rOpen) parts.push('Repeat pages: on');
+    if (fState !== 'idle') parts.push('For each item: on');
     if (parts.length) {
-      openStrip.textContent = parts.join(' · ');
+      openStrip.textContent = parts.join('\n');
       openStrip.hidden = false;
     } else {
       openStrip.hidden = true;
     }
+    fitExtras();
   }
 
   // --- toast: floating status, mounted in the page's light DOM -----------------
@@ -156,15 +162,21 @@ function installOverlay(config, html, css) {
   // :host custom properties only inherit into that host's OWN shadow tree, not
   // into unrelated light-DOM siblings, so the handful of colours below are plain
   // literals rather than var(--pr-*).
-  const CHROME_STYLE_ID = 'playright-chrome-style';
+  // Each light-DOM layer is a host element with its own shadow root, so the recorded
+  // page's CSS cannot restyle it. `!important` inside :host() outranks anything the page
+  // can write against the host element itself.
+  function isolate(el) {
+    const root = el.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = chromeCss();
+    root.appendChild(style);
+    return root;
+  }
 
-  function ensureChromeStyle() {
-    if (document.getElementById(CHROME_STYLE_ID)) return;
-    const chromeStyle = document.createElement('style');
-    chromeStyle.id = CHROME_STYLE_ID;
+  function chromeCss() {
     // Panel background/shadow/radius are read off the SAME --pr-chrome-* tokens
     // overlay.css declares on :host for the toolbar itself (via chromeVar(), the
-    // same bridge zTier() already uses for z-index) - one dark design language for
+    // same getComputedStyle(host) bridge) - one dark design language for
     // the toolbar and these light-DOM panels instead of two hardcoded copies of the
     // same values that could silently drift apart.
     const chromeBg = chromeVar('--pr-chrome-bg', 'rgba(17, 17, 17, .96)');
@@ -182,11 +194,20 @@ function installOverlay(config, html, css) {
     const accentRTint = chromeVar('--pr-accent-r-tint', 'rgba(255, 51, 102, .12)');
     const accentF = chromeVar('--pr-accent-f', '#007aff');
     const accentA = chromeVar('--pr-accent-a', '#34c759');
-    chromeStyle.textContent =
-      '.pr-toast-layer{position:fixed;top:16px;right:16px;z-index:2147483646;'
-        + 'display:flex;flex-direction:column;gap:8px;pointer-events:none;'
-        + 'font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}'
-      + '.pr-toast{display:flex;gap:8px;max-width:320px;padding:10px 12px 10px 10px;'
+    return ':host{position:fixed !important;z-index:2147483647 !important;margin:0 !important;'
+        + 'transform:none !important;filter:none !important;opacity:1 !important;visibility:visible !important;'
+        + 'float:none !important;box-sizing:border-box !important;min-width:0 !important;min-height:0 !important;'
+        + 'letter-spacing:normal !important;text-transform:none !important;direction:ltr !important;'
+        + 'font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important;}'
+      + ':host(:not([hidden])){display:block !important;}'
+      + ':host([hidden]){display:none !important;}'
+      + ':host(.pr-picker){inset:0 !important;padding:0 !important;border:0 !important;cursor:crosshair !important;'
+        + 'z-index:2147483645 !important;pointer-events:auto;'
+        + 'background:radial-gradient(circle at 50% 40%,rgba(0,0,0,.05) 0%,rgba(0,0,0,.35) 85%) !important;}'
+      + ':host(.pr-toast-layer){display:flex !important;flex-direction:column !important;gap:8px;'
+        + 'width:max-content !important;height:auto !important;padding:0 !important;border:0 !important;'
+        + 'background:none !important;pointer-events:none;color:#fff !important;font-size:13px !important;}'
+      + '.pr-toast{display:flex;gap:8px;max-width:min(320px,calc(100vw - 32px));box-sizing:border-box;padding:10px 12px 10px 10px;'
         + 'border-radius:8px;background:rgba(17,17,17,.94);color:#fff;'
         + 'box-shadow:0 4px 16px rgba(0,0,0,.35);white-space:pre-line;'
         + 'border-left:4px solid #8e8e93;opacity:0;transform:translateX(12px);'
@@ -194,6 +215,7 @@ function installOverlay(config, html, css) {
       + '.pr-toast.is-visible{opacity:1;transform:translateX(0);}'
       + '.pr-toast--good{border-left-color:#34c759;}'
       + '.pr-toast--bad{border-left-color:#ff3b30;}'
+      + '.pr-toast--warn{border-left-color:#ffd60a;}'
       + '.pr-toast--neutral{border-left-color:#8e8e93;}'
       + '.pr-toast-icon{flex:none;font-size:13px;line-height:1.5;}'
       + '.pr-toast-text{flex:1;}'
@@ -207,19 +229,17 @@ function installOverlay(config, html, css) {
         + 'font-weight:600;padding:3px 6px;border-radius:4px;white-space:nowrap;display:none;}'
       + '.pr-pick-box{position:fixed;pointer-events:none;box-sizing:border-box;display:none;'
         + 'border:2px solid ' + accentR + ';background:' + accentRTint + ';border-radius:2px;}'
-      + '.pr-level-panel{position:fixed;box-sizing:border-box;max-width:min(460px,calc(100vw - 16px));'
-        + 'padding:10px 12px;border-radius:' + chromeRadius + ';background:' + chromeBg + ';color:#fff;'
-        + 'box-shadow:' + chromeShadow + ';pointer-events:auto;cursor:default;text-align:left;'
-        + 'font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}'
-      + '.pr-level-panel[hidden]{display:none;}'
-      + '.pr-level-panel button{all:unset;box-sizing:border-box;cursor:pointer;border-radius:4px;'
-        + 'font:inherit;color:#fff;}'
-      + '.pr-level-panel button:focus-visible{outline:2px solid ' + accentF + ';outline-offset:1px;}'
-      + '.pr-level-panel button:disabled{opacity:.35;cursor:default;}'
+      + ':host(.pr-level-panel){width:max-content !important;max-width:min(460px,calc(100vw - 16px)) !important;'
+        + 'max-height:calc(100vh - 16px) !important;overflow:auto !important;padding:10px 12px !important;border:0 !important;'
+        + 'border-radius:' + chromeRadius + ' !important;background:' + chromeBg + ' !important;color:#fff !important;'
+        + 'box-shadow:' + chromeShadow + ';pointer-events:auto;cursor:default;text-align:left !important;}'
+      + 'button{all:unset;box-sizing:border-box;cursor:pointer;border-radius:4px;font:inherit;color:#fff;}'
+      + 'button:focus-visible{outline:2px solid ' + accentF + ';outline-offset:1px;}'
+      + 'button:disabled{opacity:.35;cursor:default;}'
       // `all:unset` above cancels the `[hidden]` UA rule's display:none (author
       // specificity wins over the UA stylesheet) - restore it explicitly so a hidden
       // button (e.g. Preview, on stages with no previewDetails()) actually disappears.
-      + '.pr-level-panel button[hidden]{display:none;}'
+      + 'button[hidden]{display:none;}'
       + '.pr-level-reason{color:rgba(255,255,255,.75);margin-bottom:6px;}'
       + '.pr-level-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;margin-bottom:8px;'
         + 'font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;}'
@@ -244,11 +264,10 @@ function installOverlay(config, html, css) {
         + 'background:rgba(255,255,255,.06);color:rgba(255,255,255,.85);white-space:pre-wrap;'
         + 'word-break:break-word;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;}'
       + '.pr-level-preview-detail[hidden]{display:none;}'
-      + '.pr-settings-panel{position:fixed;z-index:2147483646;background:' + chromeBg + ';'
-        + 'color:#fff;border-radius:' + chromeRadius + ';padding:12px;box-shadow:' + chromeShadow + ';'
-        + 'font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;'
-        + 'min-width:160px;right:80px;top:12px;}'
-      + '.pr-settings-panel[hidden]{display:none;}'
+      + ':host(.pr-settings-panel){background:' + chromeBg + ' !important;color:#fff !important;'
+        + 'border:0 !important;border-radius:' + chromeRadius + ' !important;padding:12px !important;'
+        + 'box-shadow:' + chromeShadow + ';width:180px !important;max-height:calc(100vh - 16px) !important;'
+        + 'overflow:auto !important;}'
       + '.pr-settings-header{margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.2);}'
       + '.pr-settings-title{font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.05em;'
         + 'color:rgba(255,255,255,.7);}'
@@ -259,50 +278,111 @@ function installOverlay(config, html, css) {
       + '.pr-settings-radio:hover{background-color:rgba(255,255,255,.1);}'
       + '.pr-settings-radio input[type="radio"]{cursor:pointer;}'
       + '.pr-settings-radio span{font-size:12px;}';
-    document.documentElement.appendChild(chromeStyle);
   }
 
   let toastLayer = null;
   let toastEl = null;
+  let toastTimer = 0;
+  const TOAST_MS = 8000;
+  const TOAST_ICONS = { good: '✓', bad: '⊘', warn: '⚠', neutral: '•' };
 
   function ensureToast() {
-    ensureChromeStyle();
-    if (!toastLayer) {
-      toastLayer = document.createElement('div');
-      toastLayer.className = 'pr-toast-layer';
-      toastLayer.setAttribute('data-playright-chrome', '');
-      document.documentElement.appendChild(toastLayer);
-    }
-    if (!toastEl) {
-      toastEl = document.createElement('div');
-      toastEl.innerHTML = '<span class="pr-toast-icon" data-pr="toast-icon"></span>'
-        + '<span class="pr-toast-text" data-pr="toast-text"></span>';
-      toastLayer.appendChild(toastEl);
-    }
+    if (toastLayer) return;
+    toastLayer = document.createElement('div');
+    toastLayer.className = 'pr-toast-layer';
+    toastLayer.setAttribute('data-playright-chrome', '');
+    const root = isolate(toastLayer);
+    toastEl = document.createElement('div');
+    toastEl.innerHTML = '<span class="pr-toast-icon" data-pr="toast-icon"></span>'
+      + '<span class="pr-toast-text" data-pr="toast-text"></span>';
+    root.appendChild(toastEl);
+    document.documentElement.appendChild(toastLayer);
   }
 
-  // Three tones, an icon apiece, plus the left accent stripe - not just a
-  // background-colour change. `say('', ...)` (or any falsy text) plays the exit
-  // animation and leaves the toast hidden, mirroring the old status box's
-  // `display:none` default.
+  // Messages go to the opposite side from the toolbar, so they hide neither it nor the
+  // panels it opens.
+  function positionToast() {
+    const bar = host.getBoundingClientRect();
+    const barOnRight = bar.left + bar.width / 2 > window.innerWidth / 2;
+    const barOnBottom = bar.top + bar.height / 2 > window.innerHeight / 2;
+    toastLayer.style.left = barOnRight ? '16px' : 'auto';
+    toastLayer.style.right = barOnRight ? 'auto' : '16px';
+    toastLayer.style.top = barOnBottom ? '16px' : 'auto';
+    toastLayer.style.bottom = barOnBottom ? 'auto' : '16px';
+  }
+
+  // Four tones, an icon apiece, plus the left accent stripe. A message expires after a
+  // few seconds, except while a pick is waiting: then it is the instruction. `say('')`
+  // hides the message.
   function say(text, tone) {
     ensureToast();
+    clearTimeout(toastTimer);
     if (!text) {
       toastEl.classList.remove('is-visible');
       return;
     }
-    const toneKey = tone === 'good' ? 'good' : tone === 'bad' ? 'bad' : 'neutral';
-    const icon = toneKey === 'good' ? '✓' : toneKey === 'bad' ? '⊘' : '•';
+    const toneKey = TOAST_ICONS[tone] ? tone : 'neutral';
     toastEl.className = 'pr-toast pr-toast--' + toneKey;
-    toastEl.querySelector('[data-pr="toast-icon"]').textContent = icon;
+    toastEl.querySelector('[data-pr="toast-icon"]').textContent = TOAST_ICONS[toneKey];
     toastEl.querySelector('[data-pr="toast-text"]').textContent = text;
+    positionToast();
     // Re-trigger the enter transition even when a toast is already showing, so
     // replacing one instruction with the next ("step 1 of 2" -> "step 2 of 2") is
     // visibly an update, not a silent text swap the user might not notice.
     toastEl.classList.remove('is-visible');
     void toastEl.offsetHeight; // force a reflow so the class removal above lands first
     toastEl.classList.add('is-visible');
+    if (!pending) toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), TOAST_MS);
   }
+
+  // --- pick lifecycle -----------------------------------------------------------
+  //
+  // "For each item", "+ Field", "Check" and "Wait" all press a button, then wait for an
+  // element to be picked. Each press is announced with an id (`armed`) and answered by
+  // exactly one result or cancellation carrying that id, which is how ir.js pairs them
+  // (see pickQueue there). At most one pick is waiting at a time.
+  const PICK_NAMES = { F: 'For each item', field: '+ Field', assert: 'Check', wait: 'Wait' };
+  const CANCEL_HINT = '\n\nPress Escape to cancel.';
+  let pending = null;
+
+  const newPickId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const armedMessage = (type, id) => (type === 'F' ? { type, phase: 'armed', id } : { type, armed: true, id });
+  const cancelMessage = (type, id) => (type === 'F' ? { type, phase: 'cancel', id } : { type, cancelled: true, id });
+
+  function arm(kind) {
+    abandonPick({ quiet: true });
+    pending = { kind, id: newPickId() };
+    send(armedMessage(kind, pending.id));
+  }
+
+  function finishPick(result) {
+    if (!pending) return;
+    const { kind, id } = pending;
+    pending = null;
+    send({ ...result, type: kind, id });
+  }
+
+  function abandonPick({ quiet = false } = {}) {
+    if (!pending) return;
+    const { kind, id } = pending;
+    pending = null;
+    send(cancelMessage(kind, id));
+    if (kind === 'F') resetF();
+    else closePicker();
+    if (!quiet) say(PICK_NAMES[kind] + ': cancelled.', null);
+  }
+
+  // A press that cannot be honoured. It is still announced and cancelled, because the
+  // click itself is recorded, and any pick already waiting is left alone.
+  function refusePick(kind, reason) {
+    const id = newPickId();
+    send(armedMessage(kind, id));
+    send(cancelMessage(kind, id));
+    say(reason, 'warn');
+  }
+
+  const pickingItem = () => pending?.kind === 'F';
+  const FINISH_ITEM_FIRST = 'Finish picking for "For each item" first, or press Escape to cancel it.';
 
   // --- picker: swallows the click so picking never fires the site's handlers ---
   //
@@ -364,6 +444,7 @@ function installOverlay(config, html, css) {
   // comes later on the propagation path, so it never sees the key and never records a
   // stray `press` step.
   let levelPanel = null;
+  let levelRoot = null;
   let frozen = null; // { raw, chain, idx, suggested, reason }
 
   // Every stage: { top(raw) -> bound element or null, preview(raw) -> element a click
@@ -436,34 +517,33 @@ function installOverlay(config, html, css) {
   }
 
   function ensureLevelPanel() {
-    ensureChromeStyle();
     if (levelPanel) return;
     levelPanel = document.createElement('div');
     levelPanel.className = 'pr-level-panel';
     levelPanel.setAttribute('data-pr', 'level-panel');
     levelPanel.setAttribute('data-playright-chrome', '');
     levelPanel.hidden = true;
-    levelPanel.innerHTML = '<div class="pr-level-reason" data-pr="level-reason"></div>'
+    levelRoot = isolate(levelPanel);
+    levelRoot.innerHTML += '<div class="pr-level-reason" data-pr="level-reason"></div>'
       + '<div class="pr-level-crumbs" data-pr="level-crumbs"></div>'
       + '<div class="pr-level-actions">'
-      + '<button type="button" data-pr="level-up" aria-label="' + PREFIX + 'ui:level:up" title="Select the parent (Arrow Up)"><span aria-hidden="true">▲ Parent</span></button>'
-      + '<button type="button" data-pr="level-down" aria-label="' + PREFIX + 'ui:level:down" title="Select the child, back towards what you clicked (Arrow Down)"><span aria-hidden="true">▼ Child</span></button>'
-      + '<button type="button" data-pr="level-preview" aria-label="' + PREFIX + 'ui:level:preview" title="Show the full ranked candidate breakdown (same as window.__playright.pickPreview)"><span aria-hidden="true">🔍 Preview</span></button>'
+      + '<button type="button" data-pr="level-up" aria-label="' + PREFIX + 'ui:level:up" title="Select the element around this one (Arrow Up)"><span aria-hidden="true">▲ Parent</span></button>'
+      + '<button type="button" data-pr="level-down" aria-label="' + PREFIX + 'ui:level:down" title="Go back towards what you clicked (Arrow Down)"><span aria-hidden="true">▼ Child</span></button>'
+      + '<button type="button" data-pr="level-preview" aria-label="' + PREFIX + 'ui:level:preview" title="Show details about this choice"><span aria-hidden="true">🔍 Preview</span></button>'
       + '<span class="pr-level-spacer"></span>'
       + '<button type="button" data-pr="level-use" class="pr-level-use" aria-label="' + PREFIX + 'ui:level:use" title="Use this element (Enter)"><span aria-hidden="true">✓ Use</span></button>'
       + '<button type="button" data-pr="level-cancel" aria-label="' + PREFIX + 'ui:level:cancel" title="Back to picking (Escape)"><span aria-hidden="true">✕</span></button>'
       + '</div>'
       + '<div class="pr-level-info" data-pr="level-info"></div>'
       + '<div class="pr-level-preview-detail" data-pr="level-preview-detail" hidden></div>';
-    applyPanelZ(levelPanel);
     document.documentElement.appendChild(levelPanel);
 
-    levelPanel.querySelector('[data-pr="level-up"]').addEventListener('click', () => stepLevel(1));
-    levelPanel.querySelector('[data-pr="level-down"]').addEventListener('click', () => stepLevel(-1));
-    levelPanel.querySelector('[data-pr="level-use"]').addEventListener('click', () => useLevel());
-    levelPanel.querySelector('[data-pr="level-cancel"]').addEventListener('click', () => unfreeze());
-    levelPanel.querySelector('[data-pr="level-preview"]').addEventListener('click', () => togglePreviewDetail());
-    levelPanel.querySelector('[data-pr="level-crumbs"]').addEventListener('click', (e) => {
+    levelRoot.querySelector('[data-pr="level-up"]').addEventListener('click', () => stepLevel(1));
+    levelRoot.querySelector('[data-pr="level-down"]').addEventListener('click', () => stepLevel(-1));
+    levelRoot.querySelector('[data-pr="level-use"]').addEventListener('click', () => useLevel());
+    levelRoot.querySelector('[data-pr="level-cancel"]').addEventListener('click', () => unfreeze());
+    levelRoot.querySelector('[data-pr="level-preview"]').addEventListener('click', () => togglePreviewDetail());
+    levelRoot.querySelector('[data-pr="level-crumbs"]').addEventListener('click', (e) => {
       const crumb = e.target.closest && e.target.closest('[data-level-idx]');
       if (!crumb || !frozen) return;
       frozen.idx = Number(crumb.getAttribute('data-level-idx'));
@@ -479,7 +559,7 @@ function installOverlay(config, html, css) {
   // since that is the one chooseItem() decision worth double-checking before committing).
   function togglePreviewDetail() {
     if (!frozen || !pickStage?.previewDetails) return;
-    const detailEl = levelPanel.querySelector('[data-pr="level-preview-detail"]');
+    const detailEl = levelRoot.querySelector('[data-pr="level-preview-detail"]');
     if (!detailEl.hidden) { detailEl.hidden = true; return; }
 
     const el = frozen.chain[frozen.idx];
@@ -487,19 +567,16 @@ function installOverlay(config, html, css) {
       ? pickStage.previewDetails(el, { raw: frozen.raw, suggested: frozen.suggested })
       : null;
     if (!details) {
-      detailEl.textContent = 'No preview available for this level.';
+      detailEl.textContent = 'No details for this element.';
     } else {
-      detailEl.textContent = 'Ranked candidates: ' + details.candidates.join('  >  ')
-        + '\nOccurrence count (raw click): ' + details.occurrenceCount
-        + '\nItem tag: <' + details.itemTag + '>';
+      detailEl.textContent = 'Ways to find each item, best first: ' + details.candidates.join('  >  ')
+        + '\nTimes what you clicked appears: ' + details.occurrenceCount
+        + '\nElement type: <' + details.itemTag + '>';
     }
     detailEl.hidden = false;
     positionLevelPanel(el.isConnected ? el : frozen.raw);
   }
 
-  function applyPanelZ(el) {
-    el.style.zIndex = zTier('--pr-z-pause', '2147483646');
-  }
 
   function currentLevelInfo() {
     const el = frozen.chain[frozen.idx];
@@ -514,7 +591,7 @@ function installOverlay(config, html, css) {
     const { chain, idx } = frozen;
     const el = chain[idx];
 
-    levelPanel.querySelector('[data-pr="level-reason"]').textContent = frozen.reason;
+    levelRoot.querySelector('[data-pr="level-reason"]').textContent = frozen.reason;
 
     // Innermost - what you actually clicked (index 0) - always leads, growing OUTWARD
     // to the right toward body: td › tr › [tbody] › table › ... . Index 0 is always
@@ -524,7 +601,7 @@ function installOverlay(config, html, css) {
     // regardless of where the stepper's current level happens to be. Long chains
     // still show a window around the current level (plus the pinned 0) so the panel
     // stays one line, with "…" marking any gap that isn't shown.
-    const crumbs = levelPanel.querySelector('[data-pr="level-crumbs"]');
+    const crumbs = levelRoot.querySelector('[data-pr="level-crumbs"]');
     crumbs.textContent = '';
     const hi = Math.min(chain.length - 1, Math.max(idx + 3, 6));
     const lo = Math.max(0, Math.min(idx - 3, chain.length - 7));
@@ -557,22 +634,22 @@ function installOverlay(config, html, css) {
     if (hi < chain.length - 1) addSep('›  … ');
 
     const info = currentLevelInfo();
-    const infoEl = levelPanel.querySelector('[data-pr="level-info"]');
+    const infoEl = levelRoot.querySelector('[data-pr="level-info"]');
     infoEl.textContent = (info.tone === 'good' ? '✓ ' : info.tone === 'bad' ? '✕ ' : info.tone === 'warn' ? '⚠ ' : '• ') + info.text;
     infoEl.className = 'pr-level-info pr-level-info--' + info.tone;
 
-    levelPanel.querySelector('[data-pr="level-up"]').disabled = idx >= chain.length - 1;
-    levelPanel.querySelector('[data-pr="level-down"]').disabled = idx <= 0;
-    levelPanel.querySelector('[data-pr="level-use"]').disabled = !info.canUse;
+    levelRoot.querySelector('[data-pr="level-up"]').disabled = idx >= chain.length - 1;
+    levelRoot.querySelector('[data-pr="level-down"]').disabled = idx <= 0;
+    levelRoot.querySelector('[data-pr="level-use"]').disabled = !info.canUse;
 
     // Only stages that can compute the ranked-candidate breakdown (currently the
     // item-pick stage) show the button at all - hidden, not just disabled, so it
     // doesn't imply a feature the container/field stages don't have.
-    const previewBtn = levelPanel.querySelector('[data-pr="level-preview"]');
+    const previewBtn = levelRoot.querySelector('[data-pr="level-preview"]');
     previewBtn.hidden = !pickStage?.previewDetails;
     // Stale from a level the user has since moved away from - collapse it rather than
     // showing detail for the wrong element.
-    levelPanel.querySelector('[data-pr="level-preview-detail"]').hidden = true;
+    levelRoot.querySelector('[data-pr="level-preview-detail"]').hidden = true;
 
     highlight(el.isConnected ? el : null, idx === 0 ? 'clicked' : '▲' + idx);
     levelPanel.hidden = false;
@@ -595,6 +672,8 @@ function installOverlay(config, html, css) {
 
   function freeze(raw, chain, idx, reason) {
     ensureLevelPanel();
+    // Last in the document wins at equal z-index: above the toolbar and any message.
+    document.documentElement.appendChild(levelPanel);
     frozen = { raw, chain, idx, suggested: chain[idx], reason };
     if (cursorLabel) cursorLabel.style.display = 'none';
     renderLevel();
@@ -627,62 +706,64 @@ function installOverlay(config, html, css) {
     stage.commit(el, ctx);
   }
 
+  // True for an event that started on any part of the overlay. Inside the toolbar's open
+  // shadow root a listener out here sees `event.target` retargeted to the host, so the
+  // real element is read from composedPath().
+  const fromChrome = (e) => e.target === host || isOurs(e.composedPath()[0]);
+
+  // Key events on the overlay never reach Playwright's recorder (a window-capture
+  // listener runs before its document-capture one), so using the toolbar from the
+  // keyboard records no `press` step. preventDefault is NOT called for those, so Enter
+  // and Space still operate the focused button, which records the same single click a
+  // mouse does. Keys that drive a pick, and anything typed while one is waiting, are
+  // swallowed entirely.
   const swallowedKeys = new Set();
-  window.addEventListener('keydown', (e) => {
-    if (!frozen) return;
-    const actions = { ArrowUp: () => stepLevel(1), ArrowDown: () => stepLevel(-1), Enter: useLevel, Escape: unfreeze };
-    const act = actions[e.key];
-    if (!act) return;
+  const swallow = (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     swallowedKeys.add(e.key);
-    act();
+  };
+  window.addEventListener('keydown', (e) => {
+    if (frozen) {
+      const actions = { ArrowUp: () => stepLevel(1), ArrowDown: () => stepLevel(-1), Enter: useLevel, Escape: unfreeze };
+      const act = actions[e.key];
+      if (act) { swallow(e); act(); return; }
+    }
+    if (e.key === 'Escape' && pending) { swallow(e); abandonPick(); return; }
+    if (e.key === 'Escape' && fromChrome(e)) { swallow(e); closeFieldCard(); return; }
+    if (fromChrome(e)) { e.stopImmediatePropagation(); return; }
+    if (picker && e.key !== 'Tab') swallow(e);
   }, true);
-  window.addEventListener('keyup', (e) => {
-    if (!swallowedKeys.delete(e.key)) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }, true);
+  for (const type of ['keyup', 'keypress']) {
+    window.addEventListener(type, (e) => {
+      const driven = type === 'keyup' ? swallowedKeys.delete(e.key) : swallowedKeys.has(e.key);
+      if (driven) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (fromChrome(e)) e.stopImmediatePropagation();
+    }, true);
+  }
 
-  // Any click landing inside our own chrome that is NOT one of our marker elements
-  // must never reach Playwright's recorder - same reasoning, and the same technique
-  // (a window-capture listener fires before Playwright's own document-capture
-  // listener, so stopping it here means Playwright never sees the event at all), as
-  // the keydown/keyup swallowing above.
-  //
-  // This was missing for clicks specifically, and it is what let a level-stepper
-  // click leak into a real recording: the panel's own descendant click handlers
-  // (level-up/down/use/cancel/preview/crumbs, wired above) never call
-  // stopPropagation - they don't need to, because those elements DO carry a
-  // `playright:` marker aria-label, so ir.js's isOverlayAction() recognises and
-  // drops the resulting recorded action as a `ui` no-op. But `.pr-level-reason` (the
-  // live validation text) and the panel's own background/padding carry no marker at
-  // all and have no click handler either - a click that misses the actual buttons
-  // (easy to do: the panel is dense, and its text changes live while the user reads
-  // it) bubbled straight past everything to `document` and got recorded as a genuine
-  // page-level click on whatever generic selector Playwright generated for that
-  // spot, with nothing in ir.js able to identify it as chrome afterwards. That
-  // produced literal `flow.json` steps like `div.pr-level-panel` / text-matching
-  // "... sits under what you clicked ..." - a real recording observed against
-  // nseindia.com's advance/decline table.
-  //
-  // The toolbar's own shadow-DOM buttons (rBtn/fBtn/settingsBtn) are deliberately
-  // exempt: an event listener outside an OPEN shadow root sees `event.target`
-  // retargeted to the shadow HOST (`#playright-overlay`) rather than the actual
-  // button clicked, so there is no way to tell "the R button" apart from "empty
-  // toolbar padding" from out here - and R/F/settings clicks must reach Playwright's
-  // recorder regardless (that recording, then ir.js dropping it by marker, IS the
-  // mechanism). Every other chrome layer (picker, level panel, settings panel) lives
-  // in the light DOM, appended to `document.documentElement`, where `event.target`
-  // is the real element with no such ambiguity.
-  window.addEventListener('click', (e) => {
-    const target = e.target;
-    if (target === host) return;
-    if (!isOurs(target)) return;
-    if (target.closest && target.closest('[aria-label^="' + PREFIX + '"]')) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }, true);
+  // Clicks on marker elements must reach the recorder (that recording, then ir.js
+  // dropping it by marker, IS the mechanism). Any other click on the overlay - panel
+  // text or padding - must not, or it becomes a stray step, and a stray step is what a
+  // following "Wait" would attach itself to. The second click of a double-click on the
+  // toolbar is dropped too: the recorder would fold it into the first one, renamed to
+  // whatever the button says by then.
+  for (const type of ['click', 'dblclick']) {
+    window.addEventListener(type, (e) => {
+      if (!fromChrome(e)) return;
+      const target = e.composedPath()[0];
+      const repeated = e.target === host && (e.detail > 1 || type === 'dblclick');
+      if (!repeated && target.closest('[aria-label^="' + PREFIX + '"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      // A click on a control's text label still works. The synthetic click is untrusted,
+      // so the recorder ignores it.
+      const control = type === 'click' && target.closest('label')?.control;
+      if (!control) return;
+      if (control.type === 'radio') control.click();
+      else control.focus();
+    }, true);
+  }
 
   function onPickerClick(raw, force) {
     const stage = pickStage;
@@ -700,10 +781,10 @@ function installOverlay(config, html, css) {
     }
 
     const reason = hidden
-      ? levelLabel(chain[1]) + ' sits under what you clicked and cannot be clicked directly. Step up to reach it.'
+      ? levelLabel(chain[1]) + ' is behind what you clicked and cannot be clicked itself. Move up a level to select it.'
       : doubtful
-        ? 'That pick needs a closer look. Step up or down, then Use.'
-        : 'Choose the level to use.';
+        ? 'Not sure this is the right element. Move up or down a level, then press Use.'
+        : 'Choose which element to use.';
     freeze(raw, chain, Math.min(chain.length - 1, Math.max(0, stage.suggest(chain, raw))), reason);
   }
 
@@ -737,32 +818,31 @@ function installOverlay(config, html, css) {
   // "pick something". `stage` is the per-pick policy described above.
   function openPicker(instruction, stage) {
     closePicker();
-    ensureChromeStyle();
     pickStage = stage;
 
     picker = document.createElement('div');
     picker.setAttribute('role', 'button');
     picker.setAttribute('aria-label', PREFIX + 'pick');
     picker.setAttribute('data-playright-chrome', '');
-    // The radial gradient is the "armed state" vignette: everything dims except a
-    // soft spotlight near the centre, a signal (on top of the crosshair cursor)
-    // that this whole viewport is live for picking - and it swallows the click via
-    // the listener below regardless of where in that gradient it lands.
-    picker.style.cssText = 'position:fixed;inset:0;z-index:' + zTier('--pr-z-picker', '2147483645') + ';cursor:crosshair;'
-      + 'background:radial-gradient(circle at 50% 40%, rgba(0,0,0,.05) 0%, rgba(0,0,0,.35) 85%);';
+    picker.className = 'pr-picker';
+    // The stylesheet's radial gradient is the "armed state" vignette: everything dims
+    // except a soft spotlight near the centre, a signal (on top of the crosshair cursor)
+    // that this whole viewport is live for picking - and it swallows the click via the
+    // listener below regardless of where in that gradient it lands.
+    const pickerRoot = isolate(picker);
 
     hoverBox = document.createElement('div');
     hoverBox.className = 'pr-pick-box';
-    picker.appendChild(hoverBox);
+    pickerRoot.appendChild(hoverBox);
 
     cursorLabel = document.createElement('div');
     cursorLabel.className = 'pr-cursor-label';
     cursorLabel.textContent = instruction;
-    picker.appendChild(cursorLabel);
+    pickerRoot.appendChild(cursorLabel);
 
     hoverBadge = document.createElement('div');
     hoverBadge.className = 'pr-hover-badge';
-    picker.appendChild(hoverBadge);
+    pickerRoot.appendChild(hoverBadge);
 
     picker.addEventListener('mousemove', (e) => {
       lastPointer = { x: e.clientX, y: e.clientY };
@@ -793,6 +873,7 @@ function installOverlay(config, html, css) {
 
   let rOpen = false;
   rBtn.addEventListener('click', () => {
+    abandonPick({ quiet: true });
     rOpen = !rOpen;
     // Label the button with what the NEXT press will mean, so the press just recorded
     // carries the meaning it actually had.
@@ -801,18 +882,21 @@ function installOverlay(config, html, css) {
     paint(rBtn, rOpen);
     updateOpenStrip();
     say(rOpen
-      ? 'R: recording a repeat block.\nEverything from here until you press R again will be repeated.'
-      : 'R: repeat block closed.', rOpen ? null : 'good');
+      ? 'Repeat pages is on.\nDo the steps for one page, ending with the click that goes to the next page. Then press Repeat pages again.'
+      : 'Repeat pages: done. Those steps will run on every page.', rOpen ? null : 'good');
   });
 
   // --- F ----------------------------------------------------------------------
   //
   // Strictly sequential, enforced here rather than trusted: arm -> pick parent ->
   // pick item -> record body -> close. At most one F is ever in flight, which is what
-  // makes the out-of-band pick payloads unambiguous on the Node side.
+  // makes the out-of-band pick payloads unambiguous on the Node side. While picking, the
+  // button's marker is `ui:F:cancel`, so pressing it again opens nothing.
   let fState = 'idle';
   let fItem = null;
   let bodySeq = 0;
+  // Whether anything has been done since the item was picked.
+  let bodyUsed = false;
 
   function resetF() {
     fState = 'idle';
@@ -827,19 +911,20 @@ function installOverlay(config, html, css) {
 
   function pickParent() {
     fState = 'parent';
+    fBtn.setAttribute('aria-label', PREFIX + 'ui:F:cancel');
     fBtn.title = TITLE_F.parent;
     updateOpenStrip();
-    say('F, step 1 of 2:\nClick the CONTAINER that holds the repeating items (the list or grid, not one card).\n\nThis click will not affect the site.');
+    say('For each item, step 1 of 2:\nClick the whole list or grid that holds the items (not a single item).\n\nThis click will not affect the site.' + CANCEL_HINT);
     const onParent = (parentEl) => {
       const parents = parentCandidates(parentEl);
       if (!parents.length) {
-        say('Could not build a stable selector for that container.\nTry clicking a slightly different element (often the <ul> or the grid wrapper).', 'bad');
+        say('That element cannot be found reliably later.\nTry clicking a slightly different part of the list.', 'bad');
         pickParent();
         return;
       }
       pickItem(parentEl, parents);
     };
-    openPicker('Click the CONTAINER', {
+    openPicker('Click the whole list', {
       top: () => document.body,
       preview: (raw) => raw,
       // Always start the stepper at the innermost element - what was actually
@@ -861,9 +946,9 @@ function installOverlay(config, html, css) {
       hiddenMatters: (raw, chain) => repeatingChildren(chain[1]).count > repeatingChildren(raw).count,
       describe: (el) => {
         const direct = repeatingChildren(el);
-        if (direct.count >= 2) return { tone: 'good', text: direct.count + ' repeating <' + direct.tag + '> children', canUse: true };
-        if (hasRepeatingDescendant(el)) return { tone: 'neutral', text: 'Repeating items are nested deeper inside this', canUse: true };
-        return { tone: 'warn', text: 'Nothing repeats inside this. Step up to the list or grid.', canUse: true };
+        if (direct.count >= 2) return { tone: 'good', text: direct.count + ' similar items inside', canUse: true };
+        if (hasRepeatingDescendant(el)) return { tone: 'neutral', text: 'The items are deeper inside this', canUse: true };
+        return { tone: 'warn', text: 'Nothing repeats inside this. Move up to the list or grid.', canUse: true };
       },
       commit: (el) => onParent(el),
     });
@@ -873,19 +958,19 @@ function installOverlay(config, html, css) {
     fState = 'item';
     fBtn.title = TITLE_F.item;
     updateOpenStrip();
-    say('F, step 2 of 2:\nNow click ONE of the repeating items inside it (one card/row).\n\nThis click will not affect the site either.');
+    say('For each item, step 2 of 2:\nNow click one item in that list (one card or row).\n\nThis click will not affect the site either.' + CANCEL_HINT);
     // `opts.pinned` only comes from the level stepper, when the user chose a level other
     // than the one chooseItem() would have picked on its own.
     const onItem = (clicked, opts) => {
       if (!parentEl.contains(clicked)) {
-        say('That element is not inside the container you picked.\nStarting over - click the container again.', 'bad');
+        say('That element is not inside the list you picked.\nStarting over: click the whole list again.', 'bad');
         pickParent();
         return;
       }
 
       const chosen = chooseItem(clicked, parentEl, opts);
       if (!chosen) {
-        say('That element does not repeat inside the container in a way I can address reliably.\nPick the container again, then a genuinely repeating card/row.', 'bad');
+        say('That element does not repeat in the list in a way that can be found reliably.\nClick the whole list again, then a card or row that repeats.', 'bad');
         pickParent();
         return;
       }
@@ -893,6 +978,9 @@ function installOverlay(config, html, css) {
       fItem = chosen.level;
       fState = 'body';
       bodySeq = 0;
+      bodyUsed = false;
+      const pickId = pending?.id;
+      pending = null;
       fBtn.setAttribute('aria-label', PREFIX + 'F:close');
       fBtn.title = TITLE_F.body;
       paint(fBtn, true);
@@ -901,24 +989,8 @@ function installOverlay(config, html, css) {
       updateFieldsVisibility();
 
       const count = chosen.count;
-      // Validated live and shown immediately. A count of 0 or 1, or one that disagrees
-      // with how often the clicked element actually appears, is knowable in the instant
-      // it is picked - the previous implementation wrote matchCount: 0 to disk and only
-      // failed days later, at replay time.
-      const headline = 'Matched ' + count + ' items via  ' + chosen.cands[0].selector;
-      if (chosen.exact) {
-        say(headline
-          + '\n\nEverything you do from now on repeats for EACH of those ' + count + ' items.'
-          + '\nPress F again when the per-item steps are done.', 'good');
-      } else {
-        say(headline
-          + '\n\nHeads up: what you clicked appears ' + chosen.occurrence.count
-          + ' time(s) in that container, but this repeating unit appears ' + count + ' time(s).'
-          + '\nIf that looks wrong, press F to cancel and pick a tighter container.', 'bad');
-      }
-
       send({
-        type: 'F', phase: 'scope',
+        type: 'F', phase: 'scope', id: pickId,
         parents: parents.map((p) => p.selector),
         items: chosen.cands.map((c) => c.selector),
         count,
@@ -926,6 +998,21 @@ function installOverlay(config, html, css) {
         exact: chosen.exact,
         itemTag: chosen.level.tagName.toLowerCase(),
       });
+
+      // Validated live and shown immediately. A count of 0 or 1, or one that disagrees
+      // with how often the clicked element actually appears, is knowable in the instant
+      // it is picked - the previous implementation wrote matchCount: 0 to disk and only
+      // failed days later, at replay time.
+      const headline = 'Found ' + count + ' items.';
+      const finish = '\nWhen the steps for one item are done, press For each item again.'
+        + '\nTo discard this choice, press For each item now, before doing anything else.';
+      if (chosen.exact) {
+        say(headline + '\n\nWhat you do now will be repeated for each of them.' + finish, 'good');
+      } else {
+        say(headline
+          + '\n\nPlease check: what you clicked appears ' + chosen.occurrence.count
+          + ' time(s) in that list, which does not match.' + finish, 'warn');
+      }
     };
 
     // What a level resolves to: the plain single-click result at the suggested level,
@@ -941,7 +1028,7 @@ function installOverlay(config, html, css) {
       return previewChosen;
     };
 
-    openPicker('Click the ITEM', {
+    openPicker('Click one item', {
       // Up stops at the container's direct child on the clicked path - the container
       // itself can never be its own repeating item.
       top: (raw) => {
@@ -974,10 +1061,10 @@ function installOverlay(config, html, css) {
       },
       describe: (el, ctx) => {
         const chosen = resolveAt(el, ctx);
-        if (!chosen) return { tone: 'bad', text: 'This does not repeat inside the container in a way that can be addressed.', canUse: false };
-        const via = chosen.count + ' items via ' + chosen.cands[0].selector;
-        if (chosen.exact) return { tone: 'good', text: via, canUse: true };
-        return { tone: 'warn', text: via + ', but what you clicked appears ' + chosen.occurrence.count + ' time(s)', canUse: true };
+        if (!chosen) return { tone: 'bad', text: 'This does not repeat in the list in a way that can be found reliably.', canUse: false };
+        const found = chosen.count + ' items found';
+        if (chosen.exact) return { tone: 'good', text: found, canUse: true };
+        return { tone: 'warn', text: found + ', but what you clicked appears ' + chosen.occurrence.count + ' time(s)', canUse: true };
       },
       // The full breakdown behind describe()'s one-line summary - same fields
       // window.__playright.pickPreview() returns, computed from the live selection
@@ -997,15 +1084,13 @@ function installOverlay(config, html, css) {
   }
 
   fBtn.addEventListener('click', () => {
-    if (fState === 'idle') { pickParent(); return; }
-    if (fState === 'parent' || fState === 'item') {
-      say('F cancelled.', null);
-      send({ type: 'F', phase: 'cancel' });
-      resetF();
-      return;
-    }
-    say('F: per-item block closed.', 'good');
+    if (pickingItem()) { abandonPick(); return; }
+    abandonPick({ quiet: true });
+    if (fState === 'idle') { arm('F'); pickParent(); return; }
+    const discarded = fState === 'body' && !bodyUsed;
     resetF();
+    if (discarded) say('For each item: discarded, because no steps were done for an item.', 'warn');
+    else say('For each item: done.', 'good');
   });
 
   // While an F body is being recorded, report for each observed interaction whether it
@@ -1017,6 +1102,7 @@ function installOverlay(config, html, css) {
     const target = event.target;
     if (!target || isOurs(target)) return;
     const inItem = target === fItem || fItem.contains(target);
+    bodyUsed = true;
     send({
       type: 'F', phase: 'bodyEvent', n: bodySeq++,
       inItem,
@@ -1050,6 +1136,7 @@ function installOverlay(config, html, css) {
   const fieldCustomWrap = shadow.querySelector('[data-pr="field-custom"]');
   const fieldInput = shadow.querySelector('[data-pr="field-input"]');
   const fieldConfirmBtn = shadow.querySelector('[data-pr="field-confirm-btn"]');
+  const fieldCancelBtn = shadow.querySelector('[data-pr="field-cancel-btn"]');
 
   // No-op markers (kind "field", phase anything but "pick" - see ir.js's field
   // handling) so these are recognized as overlay chrome and dropped, the same way
@@ -1061,6 +1148,7 @@ function installOverlay(config, html, css) {
   // would leak into the recorded flow as a stray step.
   fieldAddBtn.setAttribute('aria-label', PREFIX + 'field:add');
   fieldInput.setAttribute('aria-label', PREFIX + 'field:input');
+  fieldCancelBtn.setAttribute('aria-label', PREFIX + 'ui:field-cancel');
 
   let fieldArmedKey = null;
 
@@ -1071,6 +1159,12 @@ function installOverlay(config, html, css) {
       fieldCustomWrap.hidden = true;
       fieldInput.value = '';
     }
+    fitExtras();
+  }
+
+  function closeFieldCard() {
+    fieldCustomWrap.hidden = true;
+    fitExtras();
   }
 
   // `instruction` mirrors pickParent/pickItem's cursor-label style. Re-entrant: called
@@ -1078,8 +1172,8 @@ function installOverlay(config, html, css) {
   // SAME field.
   function armField(key) {
     fieldArmedKey = key;
-    say('Field "' + key + '": click the value for this item.\n\nThis click will not affect the site.', null);
-    openPicker('Click the ' + key.toUpperCase() + ' value', {
+    say('Field "' + key + '": click the value for this item.\n\nThis click will not affect the site.' + CANCEL_HINT, null);
+    openPicker('Click the ' + key + ' value', {
       // Up stops at the item root itself (relative selector '').
       top: (raw) => (fItem && (raw === fItem || fItem.contains(raw)) ? fItem : null),
       preview: (raw) => raw,
@@ -1088,9 +1182,9 @@ function installOverlay(config, html, css) {
       hiddenMatters: () => true,
       describe: (el) => {
         const rel = relativeCandidates(el, fItem);
-        if (!rel.length) return { tone: 'bad', text: 'Not uniquely addressable inside the item. Step up.', canUse: false };
+        if (!rel.length) return { tone: 'bad', text: 'Cannot be told apart from other elements in the item. Move up a level.', canUse: false };
         const text = textOf(el);
-        return { tone: 'good', text: (rel[0] || '(the item itself)') + (text ? '  →  ' + JSON.stringify(text) : ''), canUse: true };
+        return { tone: 'good', text: text ? 'Value: ' + JSON.stringify(text) : 'This element has no text', canUse: true };
       },
       commit: (el) => onFieldPick(el),
     });
@@ -1098,34 +1192,47 @@ function installOverlay(config, html, css) {
 
   function onFieldPick(el) {
     if (!fItem) {
-      say('Lost track of the current item - press F and re-pick it.', 'bad');
+      abandonPick({ quiet: true });
+      say('Lost track of the current item. Finish "For each item" and pick the list again.', 'bad');
       fieldArmedKey = null;
       return;
     }
     if (el !== fItem && !fItem.contains(el)) {
-      say('That is not inside the current item.\nClick something inside the highlighted row.', 'bad');
+      say('That is not inside the current item.\nClick something inside that item.', 'bad');
       armField(fieldArmedKey);
       return;
     }
     const rel = relativeCandidates(el, fItem);
     if (!rel.length) {
-      say('Could not build a stable selector for that.\nTry a slightly different element, or Shift-click to choose a parent level.', 'bad');
+      say('That element cannot be found reliably later.\nTry a slightly different one, or Shift-click to choose a larger element around it.', 'bad');
       armField(fieldArmedKey);
       return;
     }
     const key = fieldArmedKey;
-    send({ type: 'field', key, rel, tag: el.tagName.toLowerCase(), text: textOf(el) });
-    say('Captured "' + key + '": ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
+    bodyUsed = true;
+    finishPick({ key, rel, tag: el.tagName.toLowerCase(), text: textOf(el) });
+    say('Saved "' + key + '": ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
     fieldArmedKey = null;
   }
 
   fieldAddBtn.addEventListener('click', () => {
+    abandonPick({ quiet: true });
     fieldCustomWrap.hidden = false;
     fieldInput.value = '';
     fieldConfirmBtn.setAttribute('aria-label', PREFIX + 'field:pick:');
     fieldConfirmBtn.disabled = true;
+    fitExtras();
     fieldInput.focus();
   });
+
+  fieldCancelBtn.addEventListener('click', () => {
+    abandonPick({ quiet: true });
+    closeFieldCard();
+  });
+
+  // Pressing Enter in the input submits the form, which the browser does by clicking the
+  // submit button - so the recorder sees the same marker click as with a mouse.
+  fieldCustomWrap.addEventListener('submit', (e) => e.preventDefault());
 
   // Sets the confirm button's aria-label as the user TYPES, not inside its own click
   // handler - the marker IS the accessible name Playwright reads off the button at the
@@ -1137,14 +1244,16 @@ function installOverlay(config, html, css) {
     fieldConfirmBtn.disabled = !label;
   });
 
-  fieldConfirmBtn.addEventListener('click', () => {
+  fieldConfirmBtn.addEventListener('click', (e) => {
+    e.preventDefault();
     const label = fieldInput.value.trim();
     if (!label) return;
-    fieldCustomWrap.hidden = true;
+    closeFieldCard();
+    arm('field');
     armField(label);
   });
 
-  // --- assert panel (the "A" sigil) ---------------------------------------------
+  // --- Check panel (an `assert` step) -------------------------------------------
   //
   // Resolves to one outcome in one instant, same as a field pick - no arm/close
   // pairing, so ir.js needs only a single fixed marker (`playright:assert:pick`, set
@@ -1204,15 +1313,20 @@ function installOverlay(config, html, css) {
     assertCaptureBtn.disabled = !assertReady();
   }
 
-  assertTypeSelect.addEventListener('change', updateAssertControls);
+  assertTypeSelect.addEventListener('change', () => { updateAssertControls(); fitExtras(); });
   assertAttrInput.addEventListener('input', updateAssertControls);
   assertValueInput.addEventListener('input', updateAssertControls);
   updateAssertControls();
 
+  // Gives up a field, Check or Wait pick. A "For each item" pick is left running: these
+  // panels may not take it over.
+  const abandonSidePick = () => { if (!pickingItem()) abandonPick(); };
+
   aBtn.addEventListener('click', () => {
-    assertPanel.hidden = !assertPanel.hidden;
-    paint(aBtn, !assertPanel.hidden);
-    if (!assertPanel.hidden) updateAssertControls();
+    const show = assertPanel.hidden;
+    abandonSidePick();
+    if (show) { showPanel(waitPanel, wBtn, false); updateAssertControls(); }
+    showPanel(assertPanel, aBtn, show);
   });
 
   // Built once here from the panel's current controls, then carried unchanged through
@@ -1244,18 +1358,19 @@ function installOverlay(config, html, css) {
   function onAssertPick(el) {
     const parents = parentCandidates(el);
     if (!parents.length) {
-      say('Could not build a stable selector for that.\nTry a slightly different element.', 'bad');
+      say('That element cannot be found reliably later.\nTry a slightly different one.', 'bad');
       armAssertPick();
       return;
     }
     const payload = currentCheckPayload();
-    send({ ...payload, type: 'assert', selectors: parents.map((p) => p.selector), tag: el.tagName.toLowerCase(), text: textOf(el) });
-    say('Captured assertion: ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
+    bodyUsed = true;
+    finishPick({ ...payload, selectors: parents.map((p) => p.selector), tag: el.tagName.toLowerCase(), text: textOf(el) });
+    say('Check saved: ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
     resetAssertPanel();
   }
 
   function armAssertPick() {
-    say('Assert: click the element to check.\n\nThis click will not affect the site.', null);
+    say('Check: click the element to check.\n\nThis click will not affect the site.' + CANCEL_HINT, null);
     openPicker('Click the element to check', {
       top: () => document.body,
       preview: (raw) => raw,
@@ -1264,9 +1379,8 @@ function installOverlay(config, html, css) {
       hiddenMatters: () => false,
       describe: (el) => {
         const parents = parentCandidates(el);
-        if (!parents.length) return { tone: 'bad', text: 'Not addressable. Try a different element.', canUse: false };
-        const text = textOf(el);
-        return { tone: 'good', text: (parents[0]?.selector || '(element)') + (text ? '  →  ' + JSON.stringify(text) : ''), canUse: true };
+        if (!parents.length) return { tone: 'bad', text: 'This element cannot be found reliably later. Try another one.', canUse: false };
+        return { tone: 'good', text: describeElement(el), canUse: true };
       },
       commit: (el) => onAssertPick(el),
     });
@@ -1274,6 +1388,8 @@ function installOverlay(config, html, css) {
 
   assertPickBtn.addEventListener('click', () => {
     if (!assertReady()) return;
+    if (pickingItem()) { refusePick('assert', FINISH_ITEM_FIRST); return; }
+    arm('assert');
     armAssertPick();
   });
 
@@ -1281,10 +1397,119 @@ function installOverlay(config, html, css) {
   // this same click, immediately, since there is no element to pick.
   assertCaptureBtn.addEventListener('click', () => {
     if (!assertReady()) return;
+    if (pickingItem()) { refusePick('assert', FINISH_ITEM_FIRST); return; }
     const payload = currentCheckPayload();
-    send({ ...payload, type: 'assert' });
-    say('Captured assertion: URL ' + payload.op + ' ' + JSON.stringify(payload.value), 'good');
+    arm('assert');
+    bodyUsed = true;
+    finishPick(payload);
+    say('Check saved: URL ' + (payload.op === 'equals' ? 'is' : 'contains') + ' ' + JSON.stringify(payload.value), 'good');
     resetAssertPanel();
+  });
+
+  // Shows or hides one of the toolbar's panels. They float beside the button row, so
+  // opening one never moves the toolbar.
+  function showPanel(panel, btn, show) {
+    panel.hidden = !show;
+    paint(btn, show);
+    fitExtras();
+  }
+
+  const describeElement = (el) => {
+    const text = textOf(el);
+    return text ? 'Element: ' + JSON.stringify(text) : 'Element: ' + levelLabel(el);
+  };
+
+  // --- Wait panel ---------------------------------------------------------------
+  //
+  // Same arm -> pick -> capture shape as the Check panel: the fixed
+  // `playright:wait:pick` marker fixes the position in the action stream, and the choice
+  // plus the picked element follow out-of-band.
+  const waitPanel = shadow.querySelector('[data-pr="wait"]');
+  const waitStateSelect = shadow.querySelector('[data-pr="wait-state"]');
+  const waitTimeoutInput = shadow.querySelector('[data-pr="wait-timeout"]');
+  const waitPickBtn = shadow.querySelector('[data-pr="wait-pick-btn"]');
+  const MAX_WAIT_SECONDS = Number(waitTimeoutInput.max);
+  const WAIT_REFUSALS = {
+    'no-step': 'Wait: there is no step to follow yet.\nClick or type something first, then press Wait.',
+    'after-block': 'Wait: a block was just finished, so this wait would be thrown away.\nUse Wait before finishing a block, or after your next step.',
+  };
+
+  waitStateSelect.setAttribute('aria-label', PREFIX + 'ui:wait-state');
+  waitTimeoutInput.setAttribute('aria-label', PREFIX + 'ui:wait-timeout');
+
+  // The settings chosen at the moment "Pick element" was pressed.
+  let waitChoice = null;
+
+  function waitTimeoutMs() {
+    const seconds = Number(waitTimeoutInput.value);
+    return Number.isFinite(seconds) && seconds > 0 && seconds <= MAX_WAIT_SECONDS ? Math.round(seconds * 1000) : null;
+  }
+
+  waitTimeoutInput.addEventListener('input', () => { waitPickBtn.disabled = !waitTimeoutMs(); });
+  // A page that navigates by itself mid-pick takes the picker with it; best effort.
+  window.addEventListener('pagehide', () => abandonPick({ quiet: true }));
+
+  wBtn.addEventListener('click', () => {
+    const show = waitPanel.hidden;
+    abandonSidePick();
+    if (show) showPanel(assertPanel, aBtn, false);
+    showPanel(waitPanel, wBtn, show);
+  });
+
+  function onWaitPick(el) {
+    const parents = parentCandidates(el);
+    if (!parents.length) {
+      say('That element cannot be found reliably later.\nTry a slightly different one.', 'bad');
+      armWaitPick();
+      return;
+    }
+    const { state, timeoutMs } = waitChoice;
+    const inItem = !!(fState === 'body' && fItem && (el === fItem || fItem.contains(el)));
+    const selectors = parents.map((p) => p.selector);
+    finishPick({ state, timeoutMs, selectors, inItem, tag: el.tagName.toLowerCase(), text: textOf(el) });
+    const summary = 'Wait saved: up to ' + timeoutMs / 1000 + ' s until ' + describeElement(el).replace('Element: ', '')
+      + (state === 'hidden' ? ' disappears.' : ' appears.');
+    if (inItem) {
+      say(summary + '\n\nPlease check: this element is inside one item, but replay looks for it on the whole page.', 'warn');
+    } else if (selectors[0].includes(':nth-of-type')) {
+      say(summary + '\n\nPlease check: nothing marks this element out, so it is found by its position on the page.', 'warn');
+    } else {
+      say(summary, 'good');
+    }
+  }
+
+  function armWaitPick() {
+    say('Wait: click the element to wait for.\n\nThis click will not affect the site.' + CANCEL_HINT, null);
+    openPicker('Click the element to wait for', {
+      top: () => document.body,
+      preview: (raw) => raw,
+      suggest: () => 0,
+      needsHelp: () => false,
+      hiddenMatters: () => false,
+      describe: (el) => {
+        const parents = parentCandidates(el);
+        if (!parents.length) return { tone: 'bad', text: 'This element cannot be found reliably later. Try another one.', canUse: false };
+        return { tone: 'good', text: describeElement(el), canUse: true };
+      },
+      commit: (el) => onWaitPick(el),
+    });
+  }
+
+  waitPickBtn.addEventListener('click', () => {
+    const timeoutMs = waitTimeoutMs();
+    if (!timeoutMs) return;
+    if (pickingItem()) { refusePick('wait', FINISH_ITEM_FIRST); return; }
+    waitChoice = { state: waitStateSelect.value, timeoutMs };
+    arm('wait');
+    armWaitPick();
+    // Only Node knows what has been recorded (it survives navigations), so ask it
+    // whether this wait has a step to follow, and withdraw the pick if not.
+    const { id } = pending;
+    Promise.resolve(window.__pwEvent?.({ type: 'wait', query: true })).then((reason) => {
+      if (!WAIT_REFUSALS[reason] || pending?.id !== id) return;
+      abandonPick({ quiet: true });
+      say(WAIT_REFUSALS[reason], 'warn');
+    });
   });
 
   // --- settings panel (Phase 3.4) -----------------------------------------------
@@ -1308,10 +1533,11 @@ function installOverlay(config, html, css) {
   // the user (or Playwright) clicks carries the marker directly, so there is no need
   // for - and no leaked duplicate from - a second synthetic marker click.
   let settingsPanel = null;
+  let settingsRoot = null;
 
   // --- position & orientation state ---------------------------------------------
   //
-  // Two independent axes: WHERE the toolbar sits (positionState) and how R/F/gear
+  // Two independent axes: WHERE the toolbar sits (positionState) and how its buttons
   // lay out within it (orientationState). Both start at the defaults overlay.css's
   // :host rule and the settings radios below already assumed (top-right corner,
   // vertical) and are mutated ONLY through applyPosition() / applyFreePosition() /
@@ -1323,10 +1549,10 @@ function installOverlay(config, html, css) {
   let orientationState = 'vertical';
 
   const CORNER_STYLES = {
-    'top-right': { top: '12px', right: '12px', bottom: 'auto', left: 'auto', align: 'flex-end' },
-    'top-left': { top: '12px', left: '12px', bottom: 'auto', right: 'auto', align: 'flex-start' },
-    'bottom-right': { bottom: '12px', right: '12px', top: 'auto', left: 'auto', align: 'flex-end' },
-    'bottom-left': { bottom: '12px', left: '12px', top: 'auto', right: 'auto', align: 'flex-start' },
+    'top-right': { top: '12px', right: '12px', bottom: 'auto', left: 'auto' },
+    'top-left': { top: '12px', left: '12px', bottom: 'auto', right: 'auto' },
+    'bottom-right': { bottom: '12px', right: '12px', top: 'auto', left: 'auto' },
+    'bottom-left': { bottom: '12px', left: '12px', top: 'auto', right: 'auto' },
   };
 
   // Keeps the Settings radios honest about the CURRENT position/orientation,
@@ -1336,16 +1562,15 @@ function installOverlay(config, html, css) {
   // feeds back into applyPosition()/applyOrientation() itself.
   function syncSettingsRadios() {
     if (!settingsPanel) return;
-    for (const radio of settingsPanel.querySelectorAll('input[name="position"]')) {
+    for (const radio of settingsRoot.querySelectorAll('input[name="position"]')) {
       radio.checked = positionState.mode === 'corner' && radio.value === positionState.corner;
     }
-    for (const radio of settingsPanel.querySelectorAll('input[name="orientation"]')) {
+    for (const radio of settingsRoot.querySelectorAll('input[name="orientation"]')) {
       radio.checked = radio.value === orientationState;
     }
   }
 
   function initSettingsPanel() {
-    ensureChromeStyle();
     if (settingsPanel) return;
 
     settingsPanel = document.createElement('div');
@@ -1353,8 +1578,9 @@ function installOverlay(config, html, css) {
     settingsPanel.setAttribute('data-pr', 'settings-panel');
     settingsPanel.setAttribute('data-playright-chrome', '');
     settingsPanel.hidden = true;
+    settingsRoot = isolate(settingsPanel);
 
-    settingsPanel.innerHTML = `
+    settingsRoot.innerHTML += `
       <div class="pr-settings-header">
         <div class="pr-settings-title">Position</div>
       </div>
@@ -1392,39 +1618,53 @@ function installOverlay(config, html, css) {
     `;
     document.documentElement.appendChild(settingsPanel);
 
-    // Set default values
-    settingsPanel.querySelector('[data-pr="pos-top-right"]').checked = true;
-    settingsPanel.querySelector('[data-pr="orient-vertical"]').checked = true;
+    syncSettingsRadios();
 
     // Wire up position and orientation change handlers. The `change` event fires on
     // the SAME element whose aria-label is the marker, so Playwright's recorder
     // already captured the right accessible name before this handler even runs.
-    for (const radio of settingsPanel.querySelectorAll('input[name="position"]')) {
-      radio.addEventListener('change', (e) => applyPosition(e.target.value));
+    for (const radio of settingsRoot.querySelectorAll('input[name="position"]')) {
+      radio.addEventListener('change', (e) => {
+        applyPosition(e.target.value);
+        send({ type: 'ui', kind: 'position', mode: 'corner', corner: e.target.value });
+      });
     }
 
-    for (const radio of settingsPanel.querySelectorAll('input[name="orientation"]')) {
-      radio.addEventListener('change', (e) => applyOrientation(e.target.value));
+    for (const radio of settingsRoot.querySelectorAll('input[name="orientation"]')) {
+      radio.addEventListener('change', (e) => {
+        applyOrientation(e.target.value);
+        send({ type: 'ui', kind: 'orientation', orientation: e.target.value });
+      });
     }
   }
 
-  // Anchors the settings panel to wherever the gear button ACTUALLY is, instead of the
-  // fixed top-right corner `.pr-settings-panel`'s base CSS assumes - the button moves
-  // with the toolbar (any of 4 corners via applyPosition(), row/column via
-  // applyOrientation()), and the panel has to follow it or it opens disconnected from
-  // (or off the edge of) the toolbar. Opens toward the middle of the viewport from
-  // whichever quadrant the button is in, so it never has to reach off-screen.
+  // Anchors the settings panel to wherever the toolbar ACTUALLY is, instead of the
+  // fixed top-right corner `.pr-settings-panel`'s base CSS assumes - the toolbar moves
+  // (any of 4 corners via applyPosition(), row/column via applyOrientation()) and the
+  // panel has to follow it. It opens beside a vertical toolbar and above/below a
+  // horizontal one, toward the middle of the viewport, so the toolbar never covers it;
+  // then it is clamped on screen. Needs the panel to be visible so it can be measured.
   function positionSettingsPanel() {
     if (!settingsPanel) return;
-    const rect = settingsBtn.getBoundingClientRect();
+    const bar = host.getBoundingClientRect();
+    const size = settingsPanel.getBoundingClientRect();
     const margin = 8;
-    const openLeft = rect.left > window.innerWidth / 2;
-    const openUp = rect.top > window.innerHeight / 2;
-
-    settingsPanel.style.left = openLeft ? 'auto' : (rect.right + margin) + 'px';
-    settingsPanel.style.right = openLeft ? (window.innerWidth - rect.left + margin) + 'px' : 'auto';
-    settingsPanel.style.top = openUp ? 'auto' : rect.top + 'px';
-    settingsPanel.style.bottom = openUp ? (window.innerHeight - rect.bottom) + 'px' : 'auto';
+    const onRight = bar.left + bar.width / 2 > window.innerWidth / 2;
+    const onBottom = bar.top + bar.height / 2 > window.innerHeight / 2;
+    let left;
+    let top;
+    if (orientationState === 'horizontal') {
+      left = onRight ? bar.right - size.width : bar.left;
+      top = onBottom ? bar.top - size.height - margin : bar.bottom + margin;
+    } else {
+      left = onRight ? bar.left - size.width - margin : bar.right + margin;
+      top = onBottom ? bar.bottom - size.height : bar.top;
+    }
+    const clamp = (value, max) => Math.min(Math.max(margin, value), Math.max(margin, max - margin));
+    settingsPanel.style.left = clamp(left, window.innerWidth - size.width) + 'px';
+    settingsPanel.style.top = clamp(top, window.innerHeight - size.height) + 'px';
+    settingsPanel.style.right = 'auto';
+    settingsPanel.style.bottom = 'auto';
   }
 
   // Bug fix: positionSettingsPanel() above only ever reads a LIVE
@@ -1432,7 +1672,7 @@ function installOverlay(config, html, css) {
   // again after the panel opened - it was only invoked once, at open time (and
   // whenever applyPosition()/applyOrientation() themselves moved the toolbar). A
   // plain viewport resize or device rotation while the panel was open left it
-  // pinned to those stale coordinates, visibly detached from the gear button
+  // pinned to those stale coordinates, visibly detached from the toolbar
   // (real, reported symptom: "when orientation changes the menu stays in the old
   // place"). This mirrors the picker/level-panel's existing resize/scroll
   // handling (see onViewportChange, openPicker/closePicker above) - registered
@@ -1444,10 +1684,10 @@ function installOverlay(config, html, css) {
 
   function openSettingsPanel() {
     if (!settingsPanel) initSettingsPanel();
+    settingsPanel.hidden = false;
     positionSettingsPanel();
     window.addEventListener('resize', onSettingsViewportChange, { passive: true });
     window.addEventListener('orientationchange', onSettingsViewportChange);
-    settingsPanel.hidden = false;
   }
 
   function closeSettingsPanel() {
@@ -1476,12 +1716,7 @@ function installOverlay(config, html, css) {
     host.style.bottom = styles.bottom;
     host.style.left = styles.left;
     host.style.transform = 'none';
-    // `align-items` governs the cross-axis alignment of the open-strip text and the
-    // field pills, both of which right-align by default (overlay.css assumes the
-    // toolbar's default top-right corner) - left-anchored positions need the mirror
-    // image or that content overhangs past the toolbar's own left edge.
-    host.style.alignItems = styles.align;
-    host.style.setProperty('--pr-align', styles.align);
+    syncSides();
     // The gear button (and, mid-drag, the whole toolbar) just moved; keep an
     // already-open Settings panel glued to it, and the radios truthful.
     if (settingsPanel && !settingsPanel.hidden) positionSettingsPanel();
@@ -1505,14 +1740,37 @@ function installOverlay(config, html, css) {
     host.style.right = 'auto';
     host.style.bottom = 'auto';
     host.style.transform = 'none';
-    // Same near-edge heuristic positionSettingsPanel() already uses for which
-    // quadrant to open into, reused here so free-form placement isn't a third
-    // independent implementation of "which side of the screen is this nearer to."
-    const align = clampedLeft > window.innerWidth / 2 ? 'flex-end' : 'flex-start';
-    host.style.alignItems = align;
-    host.style.setProperty('--pr-align', align);
+    syncSides();
     if (settingsPanel && !settingsPanel.hidden) positionSettingsPanel();
     syncSettingsRadios();
+  }
+
+  // The strip and panels float beside the toolbar, on the side with room: next to a
+  // vertical toolbar, above or below a horizontal one. These attributes tell overlay.css
+  // which edge the toolbar is nearest.
+  function syncSides() {
+    const rect = host.getBoundingClientRect();
+    const corner = positionState.mode === 'corner' ? positionState.corner : null;
+    const right = corner ? corner.endsWith('right') : positionState.left + rect.width / 2 > window.innerWidth / 2;
+    const bottom = corner ? corner.startsWith('bottom') : positionState.top + rect.height / 2 > window.innerHeight / 2;
+    host.setAttribute('data-side-x', right ? 'right' : 'left');
+    host.setAttribute('data-side-y', bottom ? 'bottom' : 'top');
+    host.style.setProperty('--pr-align', right ? 'flex-end' : 'flex-start');
+    fitExtras();
+    if (toastLayer) positionToast(); // a message already showing must move out of the way
+  }
+
+  // Limits the floating panels to the room between their anchored edge and the window
+  // edge; beyond that they scroll.
+  function fitExtras() {
+    if (!host.isConnected) return;
+    const bar = host.getBoundingClientRect();
+    const bottom = host.getAttribute('data-side-y') === 'bottom';
+    const horizontal = orientationState === 'horizontal';
+    const room = horizontal
+      ? (bottom ? bar.top : window.innerHeight - bar.bottom) - 14
+      : (bottom ? bar.bottom : window.innerHeight - bar.top) - 8;
+    extras.style.maxHeight = Math.max(60, room) + 'px';
   }
 
   function applyOrientation(orientation) {
@@ -1522,6 +1780,7 @@ function installOverlay(config, html, css) {
     // on its side in horizontal layout - a stable attribute instead of
     // string-matching the style attribute.
     host.setAttribute('data-orientation', orientationState);
+    syncSides();
     if (settingsPanel && !settingsPanel.hidden) positionSettingsPanel();
     syncSettingsRadios();
   }
@@ -1615,13 +1874,28 @@ function installOverlay(config, html, css) {
   // inherently resize-safe.
   window.addEventListener('resize', () => {
     if (positionState.mode === 'free') applyFreePosition(positionState.left, positionState.top);
+    else syncSides();
   }, { passive: true });
 
   // --- mount ------------------------------------------------------------------
 
+  // Playwright's recorder draws its own toolbar and highlight in <x-pw-glass>. Its
+  // toolbar covers ours and can stop the recording from inside the page, so it is hidden.
+  // (The `hideToolbar` option is dropped by the protocol in 1.62.) A constructed
+  // stylesheet also works on pages whose security policy blocks inline styles.
+  function hideRecorderChrome() {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('x-pw-glass { display: none !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }
+
   const mount = () => {
     if (!document.body) return;
-    if (!document.getElementById(OVERLAY_ID)) document.body.appendChild(host);
+    if (!document.getElementById(OVERLAY_ID)) {
+      document.body.appendChild(host);
+      hideRecorderChrome();
+      applyPosition('top-right');
+    }
     // Built (hidden) here rather than deferred to the first gear-button click.
     // installOverlay() itself runs via addInitScript BEFORE document.documentElement
     // exists (confirmed: appendChild there throws "Cannot read properties of null"),
@@ -1670,7 +1944,7 @@ function installOverlay(config, html, css) {
         fBtn.title = TITLE_F.bodyDetached;
         paint(fBtn, true);
         fState = 'bodyDetached';
-        say('Still inside the per-item block.\nSteps here apply to the page (not to one item).\nPress F when done.', null);
+        say('"For each item" is still on.\nOn this new page, steps apply to the whole page, not to one item.\nPress For each item when you are done.', null);
       }
       // Position/orientation, like rOpen/fOpen above, are logically still set on
       // the Node side even though the DOM (and any drag in progress) was wiped by
