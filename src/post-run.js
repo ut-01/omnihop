@@ -210,12 +210,16 @@ function emptyListRun(output, err) {
     steps: [],
     records: [],
     emptyRecordsSkipped: 0,
+    branches: [],
+    calls: [],
     aborted: null,
     emptyList: message,
   };
   if (output.command !== 'verify') return { stats, fingerprint: null };
   const quality = { status: 'SUSPECT', gate: true, issues: [{ severity: 'FAIL', code: 'empty-list', message }] };
-  return { ok: false, reasons: [message], stats, shapeProblems: [], advisories: [], quality };
+  return {
+    ok: false, reasons: [message], stats, shapeProblems: [], advisories: [], quality, unexercisedBranches: [],
+  };
 }
 
 // Runs `fn` (the browser part of a run), settling files, record and locks if it throws.
@@ -236,10 +240,13 @@ function failureReasons({ exitCode, stats, driftIssues, quality, structuralError
   const reasons = driftIssues.filter((i) => i.severity === 'BROKEN').map((i) => `drift BROKEN: ${i.reason}`);
   if (structuralErrors) reasons.push(`${structuralErrors} step(s) could not resolve any selector candidate`);
   if (assertFailures) reasons.push(`${assertFailures} assertion(s) failed`);
+  for (const e of stats.errors) {
+    if (e.type === 'HANDLER_FAILED') reasons.push(`handler call failed at ${e.path}: ${String(e.message).split('\n')[0]}`);
+  }
   if (quality.gate) reasons.push(...quality.issues.filter((i) => i.severity === 'FAIL').map((i) => i.message));
   if (stats.aborted) reasons.push(`run aborted: ${stats.aborted}`);
   for (const e of stats.errors) {
-    if (e.type === 'SELECTOR_UNRESOLVED' || e.type === 'ASSERT_FAILED') continue;
+    if (['SELECTOR_UNRESOLVED', 'ASSERT_FAILED', 'HANDLER_FAILED'].includes(e.type)) continue;
     reasons.push(`step failed [${e.type}] ${e.path}: ${String(e.message).split('\n')[0]}`);
   }
   if (exitCode === EXIT_CODE.ZERO_ACTIONS) reasons.push('zero actions ran');
@@ -248,14 +255,18 @@ function failureReasons({ exitCode, stats, driftIssues, quality, structuralError
 
 function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint, times, output, startedAt, runStart }) {
   const previous = drift.loadPreviousFingerprint(siteId, sitesDir);
+  const handlerFailures = stats.errors.filter((e) => e.type === 'HANDLER_FAILED').length;
+  // A failed handler stops the run where it is: processing no items is its doing, not drift.
+  const compared = handlerFailures && previous ? { ...previous, foreachIterations: 0 } : previous;
   const { status: driftStatus, issues: driftIssues } = stats.emptyList
     ? { status: null, issues: [] }
-    : drift.classifyDrift(previous, fingerprint);
+    : drift.classifyDrift(compared, fingerprint);
 
   const profile = buildProfile(stats.records, collectExtractKeys(flow.steps), {
     emptyRecordsSkipped: stats.emptyRecordsSkipped,
     times,
     optional: optionalKeys(flow.steps),
+    conditional: stats.conditionalFields,
   });
   const quality = stats.emptyList
     ? { status: 'SUSPECT', gate: true, issues: [{ severity: 'FAIL', code: 'empty-list', message: stats.emptyList }] }
@@ -275,6 +286,7 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
   else if (driftStatus === 'BROKEN') exitCode = EXIT_CODE.DRIFT_BROKEN;
   else if (structuralErrors > 0) exitCode = EXIT_CODE.SELECTOR_UNRESOLVED;
   else if (assertFailures > 0) exitCode = EXIT_CODE.ASSERT_FAILED;
+  else if (handlerFailures > 0) exitCode = EXIT_CODE.HANDLER_FAILED;
   else if (quality.gate) exitCode = EXIT_CODE.DATA_SUSPECT;
   else if (stats.aborted || stats.errors.length) exitCode = EXIT_CODE.ABORTED;
   else if (stats.actions === 0) exitCode = EXIT_CODE.ZERO_ACTIONS;

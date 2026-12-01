@@ -30,6 +30,7 @@ const { ensureDisplay } = require('./src/display');
 const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
 const { loadConfig, resolveSitesDir } = require('./src/config');
 const { resolveSecurity, assertPreflight } = require('./src/security');
+const { walkSteps } = require('./src/steps');
 
 const REPO_ROOT = __dirname;
 
@@ -103,11 +104,15 @@ function configOverridesFrom(options = {}) {
 // Same rewrite cli.js's overrideTimes() does: forces every repeat block's `times`,
 // recursively, so a one-off smoke run does not need flow.json edited by hand.
 function overrideTimes(steps, times) {
-  for (const step of steps || []) {
+  walkSteps(steps, (step) => {
     if (step.kind === 'repeat') step.times = times;
-    if (step.body) overrideTimes(step.body, times);
-  }
+  });
 }
+
+// What `call` steps need: { handlers: { name: fn }, handlersAllowPage, maxHandlerCalls }.
+const handlerOptionsFrom = ({ handlers, handlersAllowPage, maxHandlerCalls }) => (
+  { handlers, handlersAllowPage, maxHandlerCalls }
+);
 
 // The subset of a resolved config that interpret.js's runFlow (and, via it, verifyFlow)
 // actually consumes.
@@ -268,7 +273,8 @@ async function verify(options = {}) {
   setLogFormat(configWithFlow.log.format);
 
   const security = resolveSecurity(options);
-  assertPreflight(flow, { security });
+  const handlerOptions = handlerOptionsFrom(options);
+  assertPreflight(flow, { security, ...handlerOptions });
 
   // Resolved and persisted BEFORE any `times` override below - a one-off smoke-run
   // convenience must never leak into the saved flow.json.
@@ -290,6 +296,7 @@ async function verify(options = {}) {
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
       security,
+      ...handlerOptions,
       quality: configWithFlow.quality,
       siteId,
       userDataDir: options.userDataDir,
@@ -323,7 +330,8 @@ async function play(options = {}) {
   const configWithFlow = loadConfig({ cwd: process.cwd(), flow, cliOverrides: configOverridesFrom(options) });
   setLogFormat(configWithFlow.log.format);
   const security = resolveSecurity(options);
-  assertPreflight(flow, { security });
+  const handlerOptions = handlerOptionsFrom(options);
+  assertPreflight(flow, { security, ...handlerOptions });
 
   if (options.times !== undefined) overrideTimes(flow.steps, options.times);
 
@@ -350,6 +358,7 @@ async function play(options = {}) {
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
       security,
+      ...handlerOptions,
       ...runFlowOptionsFrom(configWithFlow),
       ...output.runOptions,
     });

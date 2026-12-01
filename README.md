@@ -156,6 +156,9 @@ Common options:
 | `--out <path>` | `play` and `verify`: where to write data. A `.json` ending gives JSON, otherwise CSV |
 | `--sites-dir <path>` | Where recordings are kept (default `./sites`) |
 | `--security=<path>` | Approvals file for secrets and local pages (default `~/.omnihop/security.json`) |
+| `--handlers=<file>` | `play`, `verify`, `run`: the file with the functions that `call` steps name. It is code and runs with your full user permissions |
+| `--handlers-allow-page` | Give those functions the raw browser page as well |
+| `--max-handler-calls <n>` | How many `call` steps one run may execute (default 1000) |
 | `--clear-tracking` | `record`: delete cookies and site storage before and after recording. Replay never deletes them |
 | `--use-saved-profile` | Use the saved logins for a flow that has no `profileVersion` |
 | `--display <auto\|off\|:N>`, `--screen <WxHxD>` | Linux machines without a screen: control the virtual display (Xvfb) |
@@ -177,6 +180,8 @@ Steps can be nested:
 - `foreach`: run the steps inside once per list item
 - `extract`: save one field of the current item
 - `assert`: check something on the page
+- `if`: run one list of steps or another, depending on the page (written by hand)
+- `call`: run one of your own functions (written by hand)
 
 These optional keys control timing on a step:
 
@@ -196,6 +201,61 @@ An `action` step accepts `"optional": true` too, for something that is not alway
 such as a cookie banner: if its element does not appear within 2 seconds (or the step's
 `timeoutMs`), the step is skipped with a note. It has no effect on the click that opens or
 leaves an item's own page.
+
+### Conditions: `if`
+
+```json
+{ "kind": "if",
+  "condition": { "type": "exists", "selector": ".cookie-banner", "timeoutMs": 3000 },
+  "then": [ { "kind": "action", "selectors": [".cookie-banner button"], "action": { "name": "click" } } ],
+  "else": [] }
+```
+
+`type` is `exists`, `not-exists`, `visible`, `text-contains` (needs `value`) or
+`url-contains` (needs `value`, no selector). Inside a `foreach`, use `relativeSelectors`, or
+`"scope": "item"` with a `selector`, to look at the current item.
+
+A false condition is not an error. A condition that cannot be evaluated is: a bad selector,
+a closed or crashed page, or a page that never stops loading fails the step. Replay waits
+until the page is quiet, then up to `timeoutMs` (3000) before answering false, so each false
+answer costs that long; lower it for a check made on every item.
+
+Run records list how often each branch ran, and `verify` names the branches it never went
+down. Add `"expect": "usually-true"` to get a warning when a condition is false.
+
+### Your own code: `call`
+
+```json
+{ "kind": "call", "handler": "notify", "args": { "channel": "jobs" }, "timeoutMs": 30000 }
+```
+
+```js
+// handlers.js - run with: omnihop play --id=example --handlers=./handlers.js
+module.exports = {
+  async notify(ctx, args) {
+    const title = await ctx.text('h1');
+    return { channel: args.channel, title, row: ctx.fields };
+  },
+};
+```
+
+`flow.json` only names a handler. The code comes from `--handlers=<file>` (or the `handlers`
+library option) and from nowhere else: not from the flow, a settings file or the
+environment. **A handlers file runs with your full user permissions**, so use only one you
+trust. Every name a flow calls is checked before the browser opens.
+
+A handler receives `(ctx, args)`. `ctx` has `fields` (the current item's fields so far),
+`args`, `path`, `url()`, `text(selector)` and `count(selector)`. The selectors are relative
+to the page, or to the item with `"scope": "item"`. `ctx.page`, the raw Playwright page, is
+there only with `--handlers-allow-page`. `args` is passed as written; `{{env:NAME}}` is not
+substituted, so read `process.env` in the handler.
+
+A handler that throws or takes longer than `timeoutMs` (30000) ends the run with exit code
+`17`, and nothing is published. So does going over the limit of 1000 calls per run. A
+handler that timed out cannot be stopped, only abandoned: the command ends the process a
+few seconds after the run. Secrets that omnihop knows about are redacted from what the
+helpers return and from the handler's return value and errors, but not from anything the
+handler prints or sends itself.
 
 ### Passwords and other secrets
 
@@ -326,12 +386,13 @@ Scheduled jobs can act on the exit code of `play` without reading the log.
 | `14` | A check (`assert`) failed |
 | `15` | Data suspect: a field is empty everywhere, or the row count dropped sharply. The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
 | `16` | The security policy refused a page, a secret or a setting, or the approvals file is invalid. Nothing is published. Every command can exit with this |
+| `17` | A `call` step's handler failed or timed out, or the call limit was reached. The run stops and nothing is published |
 
 `16` comes before all others: it ends the run at once. `run --all` shows it per site and
 itself exits `1`.
 
-When several of `10` to `15` apply, the first in this order is used: `10`, `11`, `14`,
-`15`, `13`, `12`. A step that fails outside every loop ends the run and is reported with
+When several of `10` to `15` and `17` apply, the first in this order is used: `10`, `11`,
+`14`, `17`, `15`, `13`, `12`. A step that fails outside every loop ends the run and is reported with
 the same codes.
 
 `verify` exits with `0` (passed) or `1` (not passed). It passes only if every step works
@@ -466,6 +527,10 @@ functions that return data. `record`, `verify` and `play` read approvals from
 `~/.omnihop/security.json`, from `securityFile: '<path>'`, or from a `security` object with
 the same shape (not both). A refusal rejects with an error named `PolicyError`.
 
+For flows with `call` steps, `verify` and `play` take `handlers: { name: fn }`,
+`handlersAllowPage` and `maxHandlerCalls`. A handler that is still running after its
+timeout is not stopped; ending the process is up to your program.
+
 ## How it works
 
 ```
@@ -493,6 +558,8 @@ Information reaches omnihop in three ways:
 | `src/ir.js` | Turns the recording into `flow.json` |
 | `src/interpret.js` | Replays `flow.json` |
 | `src/candidates.js` | Finds elements from the ranked selector lists |
+| `src/condition.js`, `src/handlers.js` | `if` conditions and `call` handlers |
+| `src/steps.js` | Walks nested steps |
 | `src/generalize.js` | Turns one item's selector into one that matches all items |
 | `src/verify.js` | Decides whether a flow is safe to schedule |
 | `src/drift.js` | Detects site changes |

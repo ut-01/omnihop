@@ -27,6 +27,7 @@ const { logInfo, logWarn, logError, EVENT } = require('./log');
 const { openBrowser, PROFILE_VERSION } = require('./browser');
 const { assertNavigationAllowed } = require('./policy');
 const { gotoAllowed } = require('./security');
+const { childLists } = require('./steps');
 const { ensureDisplay } = require('./display');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -95,7 +96,7 @@ function countSteps(steps) {
   let total = 0;
   for (const step of steps || []) {
     total += 1;
-    if (step.body) total += countSteps(step.body);
+    for (const child of childLists(step)) total += countSteps(child.steps);
   }
   return total;
 }

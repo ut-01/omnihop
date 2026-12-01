@@ -51,7 +51,8 @@ distinct code per cause (`src/constants.js#EXIT_CODE`, checked in this priority 
 `16` security policy refusal (any `PolicyError`, from any command; ends the run, publishes
 no rows),
 `10` drift `BROKEN`, `11` any `SELECTOR_UNRESOLVED`, `14` any `ASSERT_FAILED` (an `assert`
-step's check failed — the page rendered fine but its state/data didn't match), `15` data
+step's check failed — the page rendered fine but its state/data didn't match), `17` a
+`call` step's handler failed, timed out or went over the call limit, `15` data
 suspect, `13` any other step error (`page-turn-failed`, `WAIT_TIMEOUT`, ...) or an aborted
 run, `12` zero actions ran. A step failing outside every loop is reported the same way:
 `runFlow` records it and only rejects for a malformed flow or an empty list. `verify` stays plain 0/1 — it never touches the
@@ -240,9 +241,16 @@ A flow.json may be somebody else's, so replay denies by default. Invariants:
 
 ### Replay: `src/interpret.js` + `src/candidates.js`
 
-Three step kinds nest arbitrarily: `action`, `repeat`, `foreach`. The `flow.json` schema
-reference lives in [sites/_template/README.md](sites/_template/README.md) and is worth
-reading before touching either file.
+`repeat`, `foreach` and `if` nest arbitrarily around `action`, `extract`, `assert` and
+`call`. The `flow.json` schema reference lives in
+[sites/_template/README.md](sites/_template/README.md) and is worth reading before touching
+either file. `if` and `call` are hand-authored; the recorder produces neither.
+
+**Walk nested steps only through `src/steps.js`** (`childLists`, `walkSteps`,
+`inlineBranches`). A walker that recurses into `body` by hand silently misses `then`/`else`,
+and several of them are safety checks (secrets, navigation policy, handler preflight).
+`inlineBranches` is what `repeat` and `foreach` use to see the lists, fields and advance
+clicks that sit inside a loop body's branches.
 
 Every step carries a **ranked list** of selectors, not one. `candidates.resolve()` returns
 the first usable one and calls `onFallback` when the winner is not index 0 — that warning is
@@ -294,6 +302,21 @@ don't "simplify" them away):
   NDJSON stream for anything out-of-process (a CI step, an n8n Execute Command node).
   Both fire from inside `runAssert`'s own try/catch, before a failing assert's error is
   thrown — deliberately not routed through `handleError`'s generic `step-failed` path.
+
+### Conditions and handlers: `src/condition.js`, `src/handlers.js`
+
+- `evaluateCondition` returns false only from an observation made on a quiet page; every
+  failure to observe (bad selector, closed or crashed page, vanished item, still loading)
+  throws `CONDITION_FAILED`. Never add a `catch` that turns an error into false.
+- Handler code comes only from the `handlers` library option or `--handlers=<file>`. Do not
+  add a config key, environment variable, flow key or discovery path for it. `eval` and
+  building code from page values are ruled out.
+- `HANDLER_FAILED` is fatal (`isFatal`), exits `17` and publishes nothing. `gatePlay`
+  ignores the "0 items processed" drift rule for such a run, which would otherwise report
+  `10` for what the abort itself caused.
+- Handler results and errors are redacted before they are cut short.
+- A field extracted inside a branch is tallied in `stats.conditionalFields`, so
+  `quality.js` judges it only on rows that took the branch (`emptyRate: null` if none did).
 
 ### The "Check" button (assert)
 

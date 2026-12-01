@@ -12,6 +12,8 @@
 // recording, because it means the selector we would have chosen is already wrong.
 const { runFlow, collectExtractKeys } = require('./interpret');
 const { buildProfile, evaluateQuality, optionalKeys } = require('./quality');
+const { inlineBranches } = require('./steps');
+const { selectorsOf } = require('./condition');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
 
 // Roles whose elements a single printable keystroke plausibly belongs to.
@@ -39,7 +41,18 @@ function auditShape(flow) {
   const walk = (steps, where) => {
     (steps || []).forEach((step, i) => {
       const at = `${where}${i}`;
-      if (step.kind === 'foreach') {
+      if (step.kind === 'if') {
+        const { condition } = step;
+        if (!condition?.type) problems.push(`${at}: if step is missing "condition"`);
+        else if (condition.type !== 'url-contains' && !selectorsOf(condition).length) {
+          problems.push(`${at}: if condition has no selector`);
+        }
+        if (!step.then?.length && !step.else?.length) problems.push(`${at}: if has no steps in either branch`);
+        walk(step.then, `${at}.then.`);
+        walk(step.else, `${at}.else.`);
+      } else if (step.kind === 'call') {
+        if (!step.handler) problems.push(`${at}: call step is missing "handler"`);
+      } else if (step.kind === 'foreach') {
         if (!step.itemSelectors?.length) problems.push(`${at}: foreach has no item selector candidates`);
         if (!step.parentSelectors?.length) problems.push(`${at}: foreach has no parent selector candidates`);
         // A foreach whose body never touches the item would perform identical
@@ -47,7 +60,9 @@ function auditShape(flow) {
         // during recording rather than something anyone meant - except a pure
         // "scrape this listing" body with only `extract` steps and no click/fill,
         // which is legitimate and counts as touching the item too.
-        if (!(step.body || []).some((s) => s.scope === 'item' || s.kind === 'extract' || s.kind === 'assert')) {
+        const touchesItem = (s) => s.scope === 'item' || s.condition?.relativeSelectors !== undefined
+          || s.kind === 'extract' || s.kind === 'assert';
+        if (!inlineBranches(step.body).some(touchesItem)) {
           problems.push(`${at}: foreach has no per-item steps - every iteration would do the same thing`);
         }
         walk(step.body, `${at}.`);
@@ -77,7 +92,14 @@ function auditShape(flow) {
   return { problems, advisories };
 }
 
-function printReport({ shapeProblems, advisories, stats, quality }) {
+// One line per non-empty if branch that this run never went down: steps nothing has tried.
+function unexercised(branches) {
+  return branches.flatMap((b) => ['then', 'else']
+    .filter((side) => b.steps[side] > 0 && b[side] === 0)
+    .map((side) => `${b.path}.${side} (if ${b.condition}${b.then + b.else ? '' : ', never reached'})`));
+}
+
+function printReport({ shapeProblems, advisories, stats, quality, unexercisedBranches }) {
   logInfo('--- verification report ---', { event: EVENT.VERIFY_REPORT });
 
   for (const problem of shapeProblems) logWarn(`shape: ${problem}`);
@@ -89,6 +111,8 @@ function printReport({ shapeProblems, advisories, stats, quality }) {
   if (stats.emptyRecordsSkipped) {
     logInfo(`empty rows skipped:  ${stats.emptyRecordsSkipped} (rows with at least one field are kept)`);
   }
+
+  for (const branch of unexercisedBranches) logWarn(`branch never exercised: ${branch}`);
 
   if (stats.fallbacks.length) {
     logWarn(`${stats.fallbacks.length} step(s) survived only on a FALLBACK selector:`);
@@ -138,16 +162,22 @@ async function verifyFlow(flow, options = {}) {
     // The approvals (policy.js); absent means deny.
     security: options.security,
     env: options.env,
+    // The caller's functions for `call` steps - see handlers.js.
+    handlers: options.handlers,
+    handlersAllowPage: options.handlersAllowPage,
+    maxHandlerCalls: options.maxHandlerCalls,
   });
 
   // Only the data checks that need no history: verify never reads or writes the baseline.
   const profile = buildProfile(stats.records, collectExtractKeys(flow.steps), {
     emptyRecordsSkipped: stats.emptyRecordsSkipped,
     optional: optionalKeys(flow.steps),
+    conditional: stats.conditionalFields,
   });
   const quality = evaluateQuality(profile, null, options.quality);
 
-  printReport({ shapeProblems, advisories, stats, quality });
+  const unexercisedBranches = unexercised(stats.branches);
+  printReport({ shapeProblems, advisories, stats, quality, unexercisedBranches });
 
   const reasons = [];
   if (shapeProblems.length) reasons.push(`${shapeProblems.length} structural problem(s)`);
@@ -163,7 +193,7 @@ async function verifyFlow(flow, options = {}) {
   if (ok) logInfo('VERIFIED - safe to schedule.');
   else logWarn(`NOT VERIFIED: ${reasons.join('; ')}. Re-record the affected block, or edit flow.json by hand.`);
 
-  return { ok, reasons, stats, shapeProblems, advisories, quality };
+  return { ok, reasons, stats, shapeProblems, advisories, quality, unexercisedBranches };
 }
 
 module.exports = { verifyFlow, auditShape };

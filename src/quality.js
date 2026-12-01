@@ -7,6 +7,8 @@
 // A leaf module: plain records in, a verdict out. No disk, no browser. The values it looks
 // at are the raw ones, before any CSV escaping.
 
+const { walkSteps } = require('./steps');
+
 // How far a field's share of empty values may rise over the baseline (0.5 = 50 percentage
 // points) before the run is suspect.
 const MAX_EMPTY_RATE_INCREASE = 0.5;
@@ -25,20 +27,21 @@ const text = (value) => String(value ?? '').trim();
 // The field keys every one of whose `extract` steps says "optional": true.
 function optionalKeys(steps) {
   const optional = new Map();
-  const walk = (list) => {
-    for (const step of list || []) {
-      if (step.kind === 'extract') optional.set(step.key, optional.get(step.key) !== false && step.optional === true);
-      if (step.body) walk(step.body);
-    }
-  };
-  walk(steps);
+  walkSteps(steps, (step) => {
+    if (step.kind === 'extract') optional.set(step.key, optional.get(step.key) !== false && step.optional === true);
+  });
   return [...optional].filter(([, isOptional]) => isOptional).map(([key]) => key);
 }
 
 // The measurable shape of one run's rows. null when the flow extracts no fields at all:
 // there is nothing to check. `times` is the run's --times override, if any: it changes how
 // many rows to expect. `optional` names the fields that may legitimately be empty.
-function buildProfile(records, fieldKeys, { emptyRecordsSkipped = 0, times, optional = [] } = {}) {
+// `conditional` is interpret.js's account of fields extracted inside an if branch,
+// { key: { ran, skipped, skippedRows } }: a row whose branch was not taken says nothing
+// about the field, and a field whose branch never ran has no empty rate at all (null).
+function buildProfile(records, fieldKeys, {
+  emptyRecordsSkipped = 0, times, optional = [], conditional = {},
+} = {}) {
   if (!fieldKeys?.length) return null;
   const rows = records || [];
   const columns = fieldKeys.map((key) => rows.map((row) => text(row[key])));
@@ -49,9 +52,13 @@ function buildProfile(records, fieldKeys, { emptyRecordsSkipped = 0, times, opti
     const numeric = filled.filter((v) => NUMBERISH.test(v)).length;
     // A flow with two lists produces rows that carry only their own list's fields (null
     // when empty, absent when the field belongs to the other list).
-    const applicable = rows.filter((row) => row[key] !== undefined).length;
+    const branch = Object.hasOwn(conditional, key) ? conditional[key] : undefined;
+    const applicable = rows.filter((row) => row[key] !== undefined).length - (branch?.skippedRows ?? 0);
+    const neverApplied = !!branch && !branch.ran && branch.skipped > 0 && applicable <= 0;
+    let emptyRate = applicable > 0 ? Math.max(0, applicable - filled.length) / applicable : 1;
+    if (neverApplied) emptyRate = null;
     fields[key] = {
-      emptyRate: applicable ? (applicable - filled.length) / applicable : 1,
+      emptyRate,
       type: !filled.length ? 'empty' : numeric / filled.length >= NUMERIC_SHARE ? 'number' : 'text',
       ...(optional.includes(key) && { optional: true }),
     };
@@ -87,7 +94,8 @@ function evaluateQuality(profile, baseline, options = {}) {
   if (profile) {
     const keys = Object.keys(profile.fields);
     const wasAlwaysEmpty = (key) => baseline?.fields?.[key]?.emptyRate === 1;
-    const everyFieldEmpty = keys.every((key) => profile.fields[key].emptyRate === 1);
+    // null (a branch never taken) is no data either, but only fails along with the rest.
+    const everyFieldEmpty = keys.every((key) => [1, null].includes(profile.fields[key].emptyRate));
 
     if (everyFieldEmpty) {
       // One message, not one per field plus a row-count complaint: they share one cause.
@@ -114,6 +122,7 @@ function evaluateQuality(profile, baseline, options = {}) {
 function checkFields(profile, baseline, { fail, warn, wasAlwaysEmpty }) {
   for (const [key, now] of Object.entries(profile.fields)) {
     const before = baseline?.fields?.[key];
+    if (now.emptyRate === null) continue;
     if (now.emptyRate === 1) {
       if (!now.optional && !wasAlwaysEmpty(key)) {
         fail('field-empty', `field "${key}" is empty on all ${profile.rowCount} row(s); ${OPTIONAL_HINT}`, key);
@@ -122,8 +131,8 @@ function checkFields(profile, baseline, { fail, warn, wasAlwaysEmpty }) {
     }
     if (!before) continue;
     if (!now.optional) {
-      const references = [{ label: 'the last good run', rate: before.emptyRate }];
-      const rates = (baseline.recent || []).map((r) => r.emptyRates?.[key]).filter((r) => r !== undefined);
+      const references = before.emptyRate === null ? [] : [{ label: 'the last good run', rate: before.emptyRate }];
+      const rates = (baseline.recent || []).map((r) => r.emptyRates?.[key]).filter((r) => r !== undefined && r !== null);
       if (rates.length > 1) references.push({ label: `the median of the last ${rates.length} good runs`, rate: median(rates) });
       const jumped = references.find((r) => now.emptyRate - r.rate > MAX_EMPTY_RATE_INCREASE);
       if (jumped) {

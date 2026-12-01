@@ -9,6 +9,8 @@
 //   { kind: 'foreach', parentSelectors, itemSelectors, expectedCount?, body: [...] }
 //   { kind: 'extract', key, relativeSelectors }
 //   { kind: 'assert', scope, selectors|relativeSelectors, check, message? }
+//   { kind: 'if', scope?, condition, then: [...], else?: [...], expect? }
+//   { kind: 'call', scope?, handler, args?, timeoutMs? }
 //
 // Any step may also carry timeoutMs, pauseMs and waitFor: { selector, state, timeoutMs }.
 //
@@ -25,6 +27,11 @@ const { createSecretRegistry, fillWithSecrets, findSecretRefs } = require('./sec
 const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./policy');
 const { assertLanded, gotoAllowed } = require('./security');
 const { createChunkedWriter } = require('./output');
+const { walkSteps, inlineBranches } = require('./steps');
+const { evaluateCondition, describeCondition } = require('./condition');
+const {
+  HandlerError, referencedHandlers, resolveHandlers, resolveMaxCalls, runHandler,
+} = require('./handlers');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
 const {
   REPEAT_DEFAULT_TIMES,
@@ -78,6 +85,13 @@ function newStats() {
     // others null is kept as-is - only a row that is null across the board is
     // considered "empty" here.
     emptyRecordsSkipped: 0,
+    // One entry per `if` step in the flow, with how often each branch ran.
+    branches: [],
+    // One entry per `call` step run.
+    calls: [],
+    // Per field extracted inside an if branch: see quality.js#buildProfile.
+    // No prototype: a field may be called "constructor".
+    conditionalFields: Object.create(null),
   };
 }
 
@@ -97,16 +111,12 @@ function isEmptyRecord(record) {
 function collectExtractKeys(steps) {
   const keys = [];
   const seen = new Set();
-  const walk = (list) => {
-    for (const step of list || []) {
-      if (step.kind === 'extract' && !seen.has(step.key)) {
-        seen.add(step.key);
-        keys.push(step.key);
-      }
-      if (step.body) walk(step.body);
+  walkSteps(steps, (step) => {
+    if (step.kind === 'extract' && !seen.has(step.key)) {
+      seen.add(step.key);
+      keys.push(step.key);
     }
-  };
-  walk(steps);
+  });
   return keys;
 }
 
@@ -597,6 +607,7 @@ async function runExtract(step, ctx) {
   const selectors = step.relativeSelectors && step.relativeSelectors.length ? step.relativeSelectors : [''];
 
   // Per list (see runForeach): which fields have already been waited for, per kind.
+  ctx.applied?.add(step.key);
   const { missing, blank } = ctx.fieldState;
   const fullResolve = step.timeoutMs ?? ctx.opts.resolveWaitMs;
   const fullBlank = step.timeoutMs ?? Math.min(FIELD_WAIT_MS, ctx.opts.settleTimeoutMs);
@@ -780,6 +791,99 @@ async function runAssert(step, ctx) {
   report(true, label);
 }
 
+// A false condition is an answer, not a failure; evaluateCondition throws when there is
+// no answer to give, and that is an ordinary step error.
+async function runIf(step, ctx) {
+  const { condition } = step;
+  const scopeName = condition.relativeSelectors ? 'item' : step.scope || 'page';
+  if (scopeName === 'item' && !ctx.item) {
+    throw malformed('step is item-scoped but is not inside a foreach (malformed flow)');
+  }
+  const page = scopeName === 'detail' ? ctx.detailRef?.page || ctx.page : ctx.page;
+  // So its requests are counted from here on, if nothing watched it yet.
+  ctx.activity.watch(page);
+
+  const { result, settled, match } = await evaluateCondition(condition, {
+    page,
+    scope: scopeName === 'item' ? ctx.item : page,
+    quietMs: ctx.opts.quietMs,
+    settleTimeoutMs: ctx.opts.settleTimeoutMs,
+    loading: ctx.activity.loading,
+    crashed: ctx.activity.crashed,
+  });
+
+  const branch = result ? 'then' : 'else';
+  const label = describeCondition(condition);
+  if (match?.index > 0) {
+    onFallbackFor(ctx)({
+      what: 'if condition',
+      selector: match.selector,
+      candidateIndex: match.index,
+      reason: 'the primary candidate no longer matches',
+    });
+  }
+  const counts = ctx.stats._branches.get(step) || { then: 0, else: 0 };
+  counts[branch] += 1;
+  ctx.stats._branches.set(step, counts);
+  ctx.stats.steps.push({ path: ctx.path, kind: 'if', branch, status: 'ok' });
+  logInfo(`${ctx.path}if ${label}: ${result} -> ${branch}`, { event: EVENT.BRANCH_TAKEN, path: ctx.path, branch });
+
+  if (!settled) {
+    noteOnce(ctx, 'condition-unsettled', `condition ${label} was answered (${result}) although the page never went quiet`);
+  }
+  if (!result && step.expect === 'usually-true') {
+    noteOnce(ctx, 'expect-false', `condition ${label} was false although the flow expects it "usually-true" `
+      + '(reported once; see the branch counts for how often)');
+  }
+  await runSteps(step[branch], { ...ctx, path: `${ctx.path}if.${branch}/` });
+}
+
+// One warning per logical step, however many items or pages it runs on.
+function noteOnce(ctx, type, message) {
+  const key = `${ctx.path.replace(/\[\d+\]/g, '[*]')}|${type}`;
+  if (ctx.stats._noted.has(key)) return;
+  ctx.stats._noted.add(key);
+  note(ctx, 'warnings', { type, message });
+}
+
+async function runCall(step, ctx) {
+  const scopeName = step.scope || 'page';
+  if (scopeName === 'item' && !ctx.item) {
+    throw malformed('step is item-scoped but is not inside a foreach (malformed flow)');
+  }
+  const page = scopeName === 'detail' ? ctx.detailRef?.page || ctx.page : ctx.page;
+  const { handlers, handlersAllowPage, maxHandlerCalls, secrets } = ctx.opts;
+  if (ctx.stats._handlerCalls >= maxHandlerCalls) {
+    throw new HandlerError(`handler ${JSON.stringify(step.handler)} not called: this run reached its limit of ${maxHandlerCalls} `
+      + 'handler calls (raise --max-handler-calls / maxHandlerCalls if that is intended)');
+  }
+  ctx.stats._handlerCalls += 1;
+  const entry = { path: ctx.path, handler: step.handler, status: 'failed' };
+  ctx.stats.calls.push(entry);
+
+  // With the raw page a handler can act on it, so wait afterwards as after an action.
+  const mark = handlersAllowPage ? await waits.markActivity(ctx.activity, page) : null;
+  const { durationMs, output } = await runHandler({
+    name: step.handler,
+    fn: handlers.get(step.handler),
+    timeoutMs: step.timeoutMs,
+    stepPath: ctx.path,
+    args: structuredClone(step.args ?? {}),
+    fields: ctx.record ?? {},
+    page,
+    scope: scopeName === 'item' ? ctx.item : page,
+    secrets,
+    allowPage: handlersAllowPage,
+  });
+  Object.assign(entry, { status: 'ok', durationMs, ...(output !== undefined && { output }) });
+  ctx.stats.actions += 1;
+  ctx.stats.steps.push({ path: ctx.path, kind: 'call', handler: step.handler, status: 'ok' });
+  if (mark && !page.isClosed()) {
+    if (ctx.acted) ctx.acted.value = true;
+    await settleAfterAction(ctx, page, mark, 'call');
+  }
+}
+
 async function runRepeat(step, ctx) {
   // `ctx.opts.repeatMaxTimes` is config's "you probably did not mean that many pages"
   // guard (default 50, see config.js) - distinct from HARD_LOOP_CEILING, the runaway
@@ -795,13 +899,18 @@ async function runRepeat(step, ctx) {
   // The lists this repeat pages through: the foreach blocks directly in its body, when
   // something after them advances. A list read AFTER the advance has already turned.
   const body = step.body || [];
-  const lastList = body.map((s) => s.kind).lastIndexOf('foreach');
-  const pagedSteps = body.slice(lastList + 1).some((s) => s.kind === 'action')
-    ? body.filter((s) => s.kind === 'foreach')
+  const flat = inlineBranches(body);
+  const lastList = flat.map((s) => s.kind).lastIndexOf('foreach');
+  const pagedSteps = flat.slice(lastList + 1).some((s) => s.kind === 'action')
+    ? flat.filter((s) => s.kind === 'foreach')
     : [];
   // False for a hand-edited untilGone that no body action names: whether the advance
   // ran cannot then be observed, so it is assumed to have.
-  const linked = body.some((s) => s.kind === 'action' && s.selectors?.includes(step.untilGone));
+  const advances = (s) => s.kind === 'action' && s.selectors?.includes(step.untilGone);
+  const linked = flat.some(advances);
+  // Every advance click sits inside an if, which may skip it without runAction ever
+  // seeing that the control is gone.
+  const guarded = linked && !body.some(advances);
   // Columns seen changing on their own (live prices), per foreach, for this whole loop.
   const volatile = new Map(pagedSteps.map((s) => [s, new Set()]));
   // The new rows a page-turn wait just watched hold steady, per foreach.
@@ -857,6 +966,11 @@ async function runRepeat(step, ctx) {
     // own byte count is, since "flush every page" is the point, not "flush once
     // pages add up to ~1MB".
     maybeFlushChunk(ctx.stats, ctx.opts, { force: true });
+
+    if (guarded && repeatExit && !repeatExit.done && !repeatExit.clicked
+      && (await candidates.isGoneOrDisabled(ctx.page, step.untilGone)).gone) {
+      repeatExit.done = true;
+    }
 
     if (repeatExit?.done) {
       logInfo(`${ctx.path}repeat: stopping after ${i + 1} iteration(s) - nothing left to advance to`, { path: ctx.path });
@@ -967,7 +1081,7 @@ async function runForeach(step, ctx) {
     return resolveTarget(subCtx, step, parent.locator, step.itemSelectors, { what: 'foreach items', ...shared });
   };
 
-  const fieldSteps = (step.body || []).filter((s) => s.kind === 'extract');
+  const fieldSteps = inlineBranches(step.body).filter((s) => s.kind === 'extract');
 
   // candidates.resolve() returns as soon as a candidate matches ANYTHING non-zero - the
   // right behavior for "has this list shell appeared yet", but wrong for a list that is
@@ -1019,8 +1133,11 @@ async function runForeach(step, ctx) {
   // the fields that never got reached simply stay null instead of the row missing keys
   // other rows have. `null` when there are no extract steps at all in this body: nothing
   // to accumulate, so no row is pushed per iteration below.
-  const fieldKeys = fieldSteps.map((s) => s.key);
+  const fieldKeys = [...new Set(fieldSteps.map((s) => s.key))];
   const hasFields = fieldKeys.length > 0;
+  // Fields only an if branch of this body extracts: a row may legitimately never try them.
+  const always = new Set((step.body || []).filter((s) => s.kind === 'extract').map((s) => s.key));
+  const branchKeys = fieldKeys.filter((key) => !always.has(key));
 
   // A "Load More" advance control appends to the SAME list rather than replacing it
   // with a new page - without this, every repeat iteration would re-walk the items
@@ -1071,7 +1188,9 @@ async function runForeach(step, ctx) {
   const fieldState = { missing: new Map(), blank: new Map() };
 
   for (const i of todo) {
-    const iterCtx = { ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState, acted: { value: false } };
+    const iterCtx = {
+      ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState, acted: { value: false }, applied: new Set(),
+    };
 
     let items;
     try {
@@ -1123,7 +1242,14 @@ async function runForeach(step, ctx) {
       // written out - only counted, so a run's report can still say how many were
       // swept aside.
       if (iterCtx.record) {
-        if (isEmptyRecord(iterCtx.record)) {
+        const empty = isEmptyRecord(iterCtx.record);
+        for (const key of branchKeys) {
+          const tally = ctx.stats.conditionalFields[key] ||= { ran: 0, skipped: 0, skippedRows: 0 };
+          const ran = iterCtx.applied.has(key);
+          tally[ran ? 'ran' : 'skipped'] += 1;
+          if (!ran && !empty) tally.skippedRows += 1;
+        }
+        if (empty) {
           ctx.stats.emptyRecordsSkipped += 1;
         } else {
           // Redacted here, before the row can reach the caller or the disk.
@@ -1140,9 +1266,10 @@ async function runForeach(step, ctx) {
   progress?.set(step, record);
 }
 
-// Ends the whole run, from however deep in the loops: too many failures in a row, or
-// something the security policy refuses - which no later step may be allowed to ignore.
-const isFatal = (err) => err.fatal || err instanceof PolicyError;
+// Ends the whole run, from however deep in the loops: too many failures in a row, a
+// failed handler call, or something the security policy refuses - which no later step may
+// be allowed to ignore.
+const isFatal = (err) => err.fatal || err instanceof PolicyError || err.code === 'HANDLER_FAILED';
 
 function recordStepError(ctx, err) {
   redactError(ctx, err);
@@ -1173,6 +1300,8 @@ async function runStep(step, ctx) {
     case 'assert': return runAssert(step, ctx);
     case 'repeat': return runRepeat(step, ctx);
     case 'foreach': return runForeach(step, ctx);
+    case 'if': return runIf(step, ctx);
+    case 'call': return runCall(step, ctx);
     default:
       note(ctx, 'warnings', { type: 'unknown-step', message: `unknown step kind ${JSON.stringify(step.kind)}, skipped` });
       return SKIPPED;
@@ -1201,7 +1330,7 @@ async function runSteps(steps, ctx) {
       if (!err.fatal) err.stepPath ??= stepCtx.path;
       throw err;
     }
-    if (step.kind === 'action' || step.kind === 'assert') ctx.stats.consecutiveErrors = 0;
+    if (['action', 'assert', 'call'].includes(step.kind)) ctx.stats.consecutiveErrors = 0;
   }
 }
 
@@ -1213,6 +1342,8 @@ async function runFlow(flow, options = {}) {
   assertNoFlowSecurity(flow);
   const keyErrors = stepKeyErrors(flow.steps);
   if (keyErrors.length) throw malformed(`flow.json has invalid step keys:\n  ${keyErrors.join('\n  ')}`);
+  // Before any browser: every handler the flow names must have been passed in.
+  const handlers = resolveHandlers(flow.steps, options.handlers);
 
   const opts = {
     headless: options.headless ?? true,
@@ -1253,12 +1384,19 @@ async function runFlow(flow, options = {}) {
     // exactly today's behaviour - out-of-process consumers get the same result via the
     // ASSERT_PASSED/ASSERT_FAILED json-log lines instead, not through this callback.
     onAssert: options.onAssert ?? null,
+    // For `call` steps (handlers.js). Only ever from the caller, never from the flow.
+    handlers,
+    handlersAllowPage: options.handlersAllowPage === true,
+    maxHandlerCalls: resolveMaxCalls(options.maxHandlerCalls),
   };
 
   const stats = newStats();
   stats.consecutiveErrors = 0;
   stats._fallbackKeys = new Set();
   stats._noisySteps = new Set();
+  stats._noted = new Set();
+  stats._branches = new Map();
+  stats._handlerCalls = 0;
   const activity = waits.createActivityTracker();
   stats._pending = [];
   stats._pendingBytes = 0;
@@ -1289,7 +1427,9 @@ async function runFlow(flow, options = {}) {
 
   // A saved profile may bring back a page that still shows a secret typed by an earlier
   // run, so such a run treats the flow's secrets as used from the start.
-  if (savedProfile) {
+  // The same for a flow with handlers, which may read the environment and report a value
+  // before the run has typed it.
+  if (savedProfile || referencedHandlers(flow.steps).length) {
     for (const name of findSecretRefs(flow.steps)) {
       if (Object.prototype.hasOwnProperty.call(opts.env, name)) opts.secrets.add(name, opts.env[name]);
     }
@@ -1310,8 +1450,14 @@ async function runFlow(flow, options = {}) {
       // its own data failure).
       const emptyList = err.code === 'SELECTOR_UNRESOLVED' && err.what === 'foreach items';
       if (err instanceof PolicyError) throw err;
-      if (!err.fatal && (!err.stepPath || err.malformed || emptyList)) throw err;
-      if (!err.fatal) {
+      const handlerFailed = err.code === 'HANDLER_FAILED';
+      if (!err.fatal && !handlerFailed && (!err.stepPath || err.malformed || emptyList)) throw err;
+      if (handlerFailed) {
+        stats.aborted = `step ${err.stepPath} ${err.message}`;
+        recordStepError(ctx, err);
+        // The run is over either way: the consecutive-failure limit adds nothing.
+        await handleError(ctx, err, 'handler').catch((limit) => { if (!limit.fatal) throw limit; });
+      } else if (!err.fatal) {
         stats.aborted = `step ${err.stepPath} failed [${err.code || 'step-failed'}] outside any loop`;
         recordStepError(ctx, err);
         await handleError(ctx, err, 'step');
@@ -1338,6 +1484,20 @@ async function runFlow(flow, options = {}) {
     delete stats._pendingBytes;
     delete stats._fallbackKeys;
     delete stats._noisySteps;
+    // Every if in the flow, in document order, reached or not.
+    walkSteps(flow.steps, (step, { where }) => {
+      if (step.kind !== 'if') return;
+      const counts = stats._branches.get(step) || { then: 0, else: 0 };
+      stats.branches.push({
+        path: where,
+        condition: opts.secrets.redactString(describeCondition(step.condition)),
+        ...counts,
+        steps: { then: step.then?.length ?? 0, else: step.else?.length ?? 0 },
+      });
+    });
+    delete stats._branches;
+    delete stats._noted;
+    delete stats._handlerCalls;
     activity.dispose();
     if (session) await session.close();
   }

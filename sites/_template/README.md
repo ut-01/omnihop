@@ -225,7 +225,7 @@ match something and now matches nothing. That is the signal to re-record.
 
 ## flow.json reference
 
-Five step kinds, nestable:
+Seven step kinds, nestable:
 
 ```jsonc
 { "kind": "action",
@@ -269,6 +269,24 @@ Five step kinds, nestable:
                                      // "url": equals|contains (default contains)
     "count": 1 },                   // "count" checks only
   "message": "optional label used in the failure report" }
+
+{ "kind": "if",                      // hand-authored only - see "Conditions: if"
+  "scope": "page" | "item" | "detail", // default "page"
+  "condition": {
+    "type": "exists" | "not-exists" | "visible" | "text-contains" | "url-contains",
+    "selector": "...",              // not for "url-contains"; "" with scope "item" = the entry
+    "relativeSelectors": ["..."],   // instead of "selector": item scope, ranked candidates
+    "value": "...",                 // "text-contains" and "url-contains" only
+    "timeoutMs": 3000 },
+  "then": [ ... ],
+  "else": [ ... ],                   // optional; at least one of the two needs a step
+  "expect": "usually-true" }         // optional: warn when false
+
+{ "kind": "call",                    // hand-authored only - see "Your own code: call"
+  "scope": "page" | "item" | "detail", // what ctx.text()/ctx.count() are relative to
+  "handler": "name",                // a name, never code
+  "args": { },                       // passed to the handler as written
+  "timeoutMs": 30000 }
 ```
 
 Unlike `extract`, a failed `assert` **always** fails the run - see "Assertions" below.
@@ -299,7 +317,8 @@ steps with `opensDetail` or `returnsToList`.
 
 A misspelt or unknown step key (`timeoutMS`, `waitfor`) is an error, in `validate` and
 before a run starts. So are a `timeoutMs` of `0`, a negative or non-numeric duration, and
-`timeoutMs` on a `repeat` (use `settle.timeoutMs`).
+`timeoutMs` on a `repeat` (use `settle.timeoutMs`) or on an `if` (use
+`condition.timeoutMs`).
 
 ### What replay waits for by itself
 
@@ -367,6 +386,78 @@ selector array, a `repeat`/`foreach` with nothing in its body - with **no browse
 and no network call**, so it's a fast sanity check to run right after an edit,
 before spending a full `verify` cycle against the live site.
 
+### Conditions: `if`
+
+An `if` runs `then` or `else`. Both hold ordinary steps and may sit inside `repeat` and
+`foreach`, or hold them; `if` steps nest at most 10 deep.
+
+**False is not failure.** Replay answers only from what it could observe:
+
+- `exists`, `visible`, `text-contains` (the first match's text) and `url-contains` answer
+  true as soon as that is seen.
+- Otherwise it waits until the page is quiet (no pending requests, element count steady for
+  `timeouts.quietMs`), then `condition.timeoutMs` (3000) more, and answers false. A new
+  request restarts that clock.
+- `not-exists` is the opposite of `exists`: true after the element stayed absent for that
+  whole time on a quiet page, or once it disappeared and stayed away.
+- A page whose content never holds still is answered after `timeouts.settleMs` plus the
+  timeout, with a `condition-unsettled` warning. A request older than `timeouts.settleMs`
+  counts as a long poll and is ignored.
+- An invalid selector (in any candidate), a closed or crashed page, an item that left the
+  page, or a page that is still loading at the deadline is a step error
+  (`CONDITION_FAILED`), never false.
+
+`"scope": "detail"` looks at the record's own tab. A condition met only by a later
+`relativeSelectors` candidate is reported as a fallback, so `verify` fails on it.
+
+**Which branch ran** is logged (`branch-taken` in `--log=json`) and counted per step in the
+run record's `branches`. `verify` lists every non-empty branch it never ran
+(`branch never exercised: steps[0].then ...`) without failing for it - check those by hand.
+`"expect": "usually-true"` adds an `expect-false` warning, once per step per run.
+
+**Fields and gates.** A field extracted inside a branch keeps its column on every row (null
+when the branch was not taken). Rows that did not take the branch are left out of that
+field's empty rate, and a field whose branch never ran is not reported empty. A run where
+no field has any value is still data suspect. In the drift check, a list or next-page
+control that only appears inside a branch warns instead of reporting `BROKEN`.
+
+An advance click may sit inside an `if` in a `repeat`; the loop then ends when `untilGone`
+is gone or disabled.
+
+### Your own code: `call`
+
+`handler` is a name. The function comes only from `--handlers=<file>` (a CommonJS module,
+`module.exports = { name: async (ctx, args) => {} }`) or the library option
+`handlers: { name: fn }`. Nothing in `flow.json`, `omnihop.config.json`, the environment or
+the site folder can supply code. **The file runs with your full user permissions.** All
+names are checked before a browser opens; a missing one exits `1`.
+
+| `ctx` | |
+|---|---|
+| `fields` | The current item's fields so far (a frozen copy; `{}` outside a `foreach`) |
+| `args` | A copy of the step's `args`, also passed as the second argument |
+| `path` | Where the step is, e.g. `0:foreach[2]/1:` |
+| `url()` | The page's address |
+| `text(selector)` | Trimmed text of the first match, or `null`. Does not wait |
+| `count(selector)` | Number of matches. Does not wait |
+| `page` | The Playwright page - only with `--handlers-allow-page` / `handlersAllowPage: true` |
+
+Page content reaches a handler only as data (strings and numbers). Secrets the run knows
+(every `{{env:NAME}}` in a flow with `call` steps) are redacted from `fields`, `url()` and
+`text()`, and from the handler's return value and error message. With `page`, or through
+`process.env`, a handler can read anything, and what it prints or sends itself is not
+redacted. Navigation a handler makes through `page` is not checked against the security
+policy.
+
+The return value is logged and stored in the run record's `calls` as JSON, cut at 2000
+characters; it does not change any row.
+
+A thrown error, a timeout (`timeoutMs`, default 30000) or going over the per-run limit
+(`--max-handler-calls` / `maxHandlerCalls`, default 1000) ends the whole run, from inside
+any loop: `play` exits `17` and publishes nothing. `verify` runs handlers too, so a handler
+with side effects has them during `verify`. A timed-out handler cannot be stopped. A
+synchronous handler that never returns blocks the process.
+
 ### Assertions
 
 An `assert` step is the opposite of `extract`'s failure policy: where a missing field
@@ -385,7 +476,7 @@ selector rather than a ranked/fallback list, because "0 matches" is often the wh
 of the check (e.g. asserting a banner is gone) - `candidates.resolve()`'s fallback logic
 treats a zero-match candidate as something to fall back past, which would be wrong here.
 `omnihop validate` checks an `assert` step's shape the same way it checks the other
-four kinds.
+other kinds.
 
 Every `assert` outcome (pass or fail) is reported through two channels, so "run custom
 code when an assert completes" never means embedding a sandboxed `eval` in the

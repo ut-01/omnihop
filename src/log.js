@@ -55,6 +55,8 @@ function randomDelay(minMs = MIN_DELAY_MS, maxMs = MAX_DELAY_MS) {
 //                                     tag exists so a consumer can react to assert
 //                                     outcomes specifically without pattern-matching
 //                                     step-failed messages)
+//   branch-taken                     an 'if' step chose 'then' or 'else'
+//   handler-called                   a 'call' step's handler returned
 //   output-written                  CSV/JSON rows were written to --out
 //   drift-ok                        drift check passed
 //   drift-detected                   drift check came back WARNING or BROKEN
@@ -76,6 +78,8 @@ const EVENT = {
   STEP_FAILED: 'step-failed',
   ASSERT_PASSED: 'assert-passed',
   ASSERT_FAILED: 'assert-failed',
+  BRANCH_TAKEN: 'branch-taken',
+  HANDLER_CALLED: 'handler-called',
   OUTPUT_WRITTEN: 'output-written',
   DRIFT_OK: 'drift-ok',
   DRIFT_DETECTED: 'drift-detected',

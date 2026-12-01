@@ -3,6 +3,9 @@
 const { PolicyError, normalizeSecurity, assertNavigationAllowed, findDisallowedFlowUrls } = require('./policy');
 const { loadSecurity, defaultSecurityPath } = require('./security-file');
 const { preflightSecrets } = require('./secrets');
+const { missingHandlers, missingHandlersMessage } = require('./handlers');
+const { stepKeyErrors } = require('./flow-validate');
+const { walkSteps } = require('./steps');
 
 // The policy for one command. A library caller passes `security` (an object) or
 // `securityFile` (a path); the command line passes --security as `securityFile`. With
@@ -35,6 +38,17 @@ function inspectFlow(flow, { security, env = process.env } = {}) {
   };
 }
 
+// A flow that branches or calls out has its steps checked before a browser opens, too.
+function branchingErrors(flow) {
+  // The depth limit comes first: stepKeyErrors stops at it, the other walkers do not.
+  const errors = stepKeyErrors(flow.steps);
+  let branching = errors.some((e) => e.includes('nested more than'));
+  if (!branching) {
+    walkSteps(flow.steps, (step) => { branching ||= step.kind === 'if' || step.kind === 'call'; });
+  }
+  return branching ? errors : [];
+}
+
 const missingMessage = (names) => (
   `missing environment variable(s) required by this flow's {{env:...}} placeholders: ${names.join(', ')}`
 );
@@ -42,8 +56,16 @@ const missingMessage = (names) => (
 // Throws one error listing every problem. It is a PolicyError if the policy refuses
 // anything, so that outranks a mistake in the setup.
 function assertPreflight(flow, options) {
+  const structure = branchingErrors(flow);
+  if (structure.length) throw new Error(`flow.json has invalid step keys: ${structure.join('; ')}`);
   const { blocked, malformed, missing } = inspectFlow(flow, options);
-  const problems = [...blocked, ...malformed, ...(missing.length ? [missingMessage(missing)] : [])];
+  const uncallable = missingHandlers(flow.steps, options?.handlers);
+  const problems = [
+    ...blocked,
+    ...malformed,
+    ...(missing.length ? [missingMessage(missing)] : []),
+    ...(uncallable.length ? [missingHandlersMessage(uncallable)] : []),
+  ];
   if (!problems.length) return;
   if (blocked.length) throw new PolicyError('PREFLIGHT_BLOCKED', problems.join(' '), blocked);
   throw new Error(problems.join(' '));

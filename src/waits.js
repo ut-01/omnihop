@@ -31,7 +31,7 @@ function createActivityTracker() {
     let state = pages.get(page);
     if (state) return state;
     // `data` counts xhr/fetch only; `dataAtMark` is its value at the last action.
-    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map() };
+    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map(), crashed: false };
     const onRequest = (request) => {
       const type = request.resourceType();
       if (!TRACKED_REQUESTS.has(type)) return;
@@ -43,7 +43,10 @@ function createActivityTracker() {
     page.on('request', onRequest);
     page.on('requestfinished', onDone);
     page.on('requestfailed', onDone);
+    const onCrash = () => { state.crashed = true; };
+    page.on('crash', onCrash);
     state.detach = () => {
+      page.off('crash', onCrash);
       page.off('request', onRequest);
       page.off('requestfinished', onDone);
       page.off('requestfailed', onDone);
@@ -58,12 +61,17 @@ function createActivityTracker() {
     return state.data > state.dataAtMark || [...state.inflight.values()].some((r) => r.data);
   }
 
+  // Is a request younger than maxAgeMs still in flight? An older one is a long poll.
+  const loading = (page, maxAgeMs) => [...watch(page).inflight.values()]
+    .some((r) => Date.now() - r.at < maxAgeMs);
+  const crashed = (page) => watch(page).crashed;
+
   function dispose() {
     for (const state of pages.values()) state.detach();
     pages.clear();
   }
 
-  return { watch, fetching, dispose };
+  return { watch, fetching, loading, crashed, dispose };
 }
 
 // --- after an action ----------------------------------------------------------

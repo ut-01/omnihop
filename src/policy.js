@@ -24,6 +24,8 @@
 // call a check with an unvalidated policy. Absent means deny. Messages are single-line
 // because replay reports only the first line of an error.
 
+const { childLists } = require('./steps');
+
 const USER_POLICY = '~/.omnihop/security.json';
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Scheme, "//", authority, optional single slash - nothing else. Deliberately stricter
@@ -518,7 +520,8 @@ function findDisallowedFlowUrls(flow, security) {
   };
   const isNavigate = (step) => step?.kind === 'action' && step.action?.name === 'navigate';
   const visitsWeb = (steps) => Array.isArray(steps) && steps.some(
-    (step) => (isNavigate(step) && originOf(step.action.url) !== null) || visitsWeb(step?.body)
+    (step) => (isNavigate(step) && originOf(step.action.url) !== null)
+      || childLists(step).some((child) => visitsWeb(child.steps))
   );
 
   const localStart = parseUrl(flow?.startUrl)?.protocol === 'file:';
@@ -534,7 +537,9 @@ function findDisallowedFlowUrls(flow, security) {
       }
       // A loop body runs again, so a web visit anywhere inside precedes all of it.
       if ((step?.kind === 'repeat' || step?.kind === 'foreach') && visitsWeb(step.body)) webVisited = true;
-      walk(step?.body, `${where}.body`);
+      // An if inside a loop may take either branch first; outside one, treating `then` as
+      // having happened before `else` only ever refuses more.
+      for (const child of childLists(step)) walk(child.steps, `${where}.${child.key}`);
     });
   };
   if (flow?.startUrl) check(flow.startUrl, 'startUrl', { startUrl: true });

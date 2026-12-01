@@ -5,9 +5,11 @@
 // foreach (interpret.js tolerates this at runtime by writing null - useful to flag as a
 // mistake anyway, not fatal), an empty selector array masquerading as "no selectors
 // needed", or a repeat/foreach with nothing in its body.
-const { WAIT_FOR_STATES } = require('./constants');
+const { WAIT_FOR_STATES, CONDITION_TYPES, MAX_IF_DEPTH } = require('./constants');
+const { childLists } = require('./steps');
 
-const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert']);
+const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert', 'if', 'call']);
+const SCOPES = ['page', 'item', 'detail'];
 const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate']);
 const KNOWN_ACTION_NAMES = new Set(['click', 'check', 'uncheck', 'fill', 'press', 'select', 'hover', ...PAGE_LEVEL_ACTIONS]);
 const KNOWN_ASSERT_CHECK_TYPES = new Set(['text-equals', 'text-contains', 'count', 'attribute', 'url']);
@@ -34,6 +36,8 @@ const STEP_KEYS = {
   assert: [...TARGET_KEYS, 'check', 'message'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
   foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'body'],
+  if: ['scope', 'condition', 'then', 'else', 'expect'],
+  call: ['scope', 'handler', 'args'],
 };
 
 // Levenshtein distance, ignoring case.
@@ -59,6 +63,74 @@ function checkKeys(object, known, label, errors) {
   }
 }
 
+const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+const isText = (value) => typeof value === 'string' && value !== '';
+
+// Whether a step reads the current foreach item.
+const isItemScoped = (step) => step.scope === 'item' || step.condition?.relativeSelectors !== undefined;
+
+function validateCondition(step, stepPath, errors) {
+  const { condition } = step;
+  const label = `${stepPath}: condition`;
+  if (!isObject(condition)) {
+    errors.push(`${stepPath}: if step needs a "condition" object { type, selector?, value?, timeoutMs? }`);
+    return;
+  }
+  checkKeys(condition, ['type', 'selector', 'relativeSelectors', 'value', 'timeoutMs'], label, errors);
+  checkDuration(condition.timeoutMs, `${label}.timeoutMs`, errors);
+  const { type, selector, relativeSelectors, value } = condition;
+  if (!CONDITION_TYPES.includes(type)) {
+    errors.push(`${stepPath}: unknown condition type ${JSON.stringify(type)} (expected ${CONDITION_TYPES.join(', ')})`);
+    return;
+  }
+  const needsValue = type === 'text-contains' || type === 'url-contains';
+  if (needsValue && !isText(value)) errors.push(`${label} "${type}" needs a non-empty string "value"`);
+  if (!needsValue && value !== undefined) errors.push(`${label} "${type}" does not use a "value"`);
+  if (type === 'url-contains') {
+    if (selector !== undefined || relativeSelectors !== undefined) errors.push(`${label} "url-contains" does not use a selector`);
+    return;
+  }
+  if (relativeSelectors !== undefined) {
+    if (selector !== undefined) errors.push(`${label}: give "selector" or "relativeSelectors", not both`);
+    if (!isNonEmptyArray(relativeSelectors) || !relativeSelectors.every((s) => typeof s === 'string')) {
+      errors.push(`${label}: relativeSelectors must be a non-empty array of strings`);
+    }
+    if (step.scope !== undefined && step.scope !== 'item') {
+      errors.push(`${stepPath}: relativeSelectors are relative to the item, so scope must be "item" or left out`);
+    }
+    return;
+  }
+  // "" means the current item itself.
+  if (typeof selector !== 'string' || (selector === '' && step.scope !== 'item')) {
+    errors.push(`${label} "${type}" needs a "selector" (or "relativeSelectors" inside a foreach)`);
+  }
+}
+
+function validateIf(step, stepPath, errors) {
+  validateCondition(step, stepPath, errors);
+  if (!Array.isArray(step.then)) errors.push(`${stepPath}: if step needs a "then" array`);
+  if (step.else !== undefined && !Array.isArray(step.else)) errors.push(`${stepPath}: "else" must be an array`);
+  if (!isNonEmptyArray(step.then) && !isNonEmptyArray(step.else)) {
+    errors.push(`${stepPath}: if step needs at least one step in "then" or "else"`);
+  }
+  if (step.expect !== undefined && step.expect !== 'usually-true') {
+    errors.push(`${stepPath}: expect must be "usually-true" when given, got ${JSON.stringify(step.expect)}`);
+  }
+}
+
+const hasPlaceholder = (value) => (typeof value === 'string'
+  ? /\{\{\s*env\b/i.test(value)
+  : !!value && typeof value === 'object' && Object.values(value).some(hasPlaceholder));
+
+function validateCall(step, stepPath, errors) {
+  if (!isText(step.handler)) errors.push(`${stepPath}: call step needs a "handler" name (a string)`);
+  if (step.args === undefined) return;
+  if (!isObject(step.args)) errors.push(`${stepPath}: args must be an object`);
+  else if (hasPlaceholder(step.args)) {
+    errors.push(`${stepPath}: {{env:...}} is not substituted in call args; read process.env in the handler`);
+  }
+}
+
 // Step keys and the values of the optional ones. Shared by `validate` and replay, which
 // refuses to start on any of these: a misspelt wait key would otherwise silently do
 // nothing in an unattended run.
@@ -66,6 +138,8 @@ function validateStepKeys(step, stepPath, errors) {
   checkKeys(step, [...COMMON_KEYS, ...STEP_KEYS[step.kind]], stepPath, errors);
   if (step.kind === 'repeat' && step.timeoutMs !== undefined) {
     errors.push(`${stepPath}: timeoutMs does nothing on a repeat - use settle.timeoutMs (the wait for each page turn)`);
+  } else if (step.kind === 'if' && step.timeoutMs !== undefined) {
+    errors.push(`${stepPath}: timeoutMs does nothing on an if - use condition.timeoutMs`);
   } else {
     checkDuration(step.timeoutMs, `${stepPath}: timeoutMs`, errors, { positive: true });
   }
@@ -75,6 +149,11 @@ function validateStepKeys(step, stepPath, errors) {
       errors.push(`${stepPath}: ${flag} must be a boolean, got ${JSON.stringify(step[flag])}`);
     }
   }
+  if ((step.kind === 'if' || step.kind === 'call') && step.scope !== undefined && !SCOPES.includes(step.scope)) {
+    errors.push(`${stepPath}: unknown scope ${JSON.stringify(step.scope)} (expected ${SCOPES.join(', ')})`);
+  }
+  if (step.kind === 'if') validateIf(step, stepPath, errors);
+  if (step.kind === 'call') validateCall(step, stepPath, errors);
   if (step.settle && typeof step.settle === 'object') {
     checkKeys(step.settle, ['selector', 'timeoutMs'], `${stepPath}: settle`, errors);
     checkDuration(step.settle.timeoutMs, `${stepPath}: settle.timeoutMs`, errors, { positive: true });
@@ -96,19 +175,29 @@ function validateStepKeys(step, stepPath, errors) {
   checkDuration(waitFor.timeoutMs, `${stepPath}: waitFor.timeoutMs`, errors, { positive: true });
 }
 
+const tooDeep = (stepPath) => `${stepPath}: if steps are nested more than ${MAX_IF_DEPTH} deep`;
+
 // The key errors of a whole step tree, for replay's preflight. Unknown step KINDS are
 // left to the interpreter, which warns and skips them.
-function stepKeyErrors(steps, pathPrefix = 'steps', errors = []) {
+function stepKeyErrors(steps, pathPrefix = 'steps', errors = [], ifDepth = 0) {
   (Array.isArray(steps) ? steps : []).forEach((step, index) => {
     const stepPath = `${pathPrefix}[${index}]`;
     if (!KNOWN_KINDS.has(step?.kind)) return;
+    const depth = ifDepth + (step.kind === 'if' ? 1 : 0);
+    // Not descended into: the limit also bounds every later walk of the tree.
+    if (depth > MAX_IF_DEPTH) {
+      errors.push(tooDeep(stepPath));
+      return;
+    }
     validateStepKeys(step, stepPath, errors);
-    stepKeyErrors(step.body, `${stepPath}/body`, errors);
+    for (const { key, steps: nested } of childLists(step)) {
+      stepKeyErrors(nested, `${stepPath}/${key}`, errors, depth);
+    }
   });
   return errors;
 }
 
-function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warnings) {
+function validateSteps(steps, { path: pathPrefix, insideForeach, ifDepth = 0 }, errors, warnings) {
   if (!isNonEmptyArray(steps)) return;
 
   steps.forEach((step, index) => {
@@ -119,7 +208,23 @@ function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warni
       return;
     }
 
+    const depth = ifDepth + (step.kind === 'if' ? 1 : 0);
+    if (depth > MAX_IF_DEPTH) {
+      errors.push(tooDeep(stepPath));
+      return;
+    }
+
     validateStepKeys(step, stepPath, errors);
+
+    if ((step.kind === 'if' || step.kind === 'call') && isItemScoped(step) && !insideForeach) {
+      errors.push(`${stepPath}: ${step.kind} step is item-scoped but is not inside a foreach`);
+    }
+
+    if (step.kind === 'if') {
+      for (const key of ['then', 'else']) {
+        validateSteps(step[key], { path: `${stepPath}/${key}`, insideForeach, ifDepth: depth }, errors, warnings);
+      }
+    }
 
     if (step.kind === 'action') {
       const action = step.action || {};
@@ -178,7 +283,9 @@ function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warni
         if (!isNonEmptyArray(step.parentSelectors)) errors.push(`${stepPath}: foreach step needs a non-empty "parentSelectors" array`);
         if (!isNonEmptyArray(step.itemSelectors)) errors.push(`${stepPath}: foreach step needs a non-empty "itemSelectors" array`);
       }
-      validateSteps(step.body, { path: `${stepPath}/body`, insideForeach: insideForeach || step.kind === 'foreach' }, errors, warnings);
+      validateSteps(step.body, {
+        path: `${stepPath}/body`, insideForeach: insideForeach || step.kind === 'foreach', ifDepth: depth,
+      }, errors, warnings);
     }
   });
 }
