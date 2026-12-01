@@ -3,6 +3,7 @@
 // row against the same static fixture, same shape as test/output-path.test.js's
 // own execSync pattern. Confirms sites/<id>/output.records.jsonl accumulates every
 // run's rows while output.csv stays deduped to one row per item.
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -51,10 +52,10 @@ test('output.mode: append accumulates rows in output.records.jsonl and keeps out
 
   // Per-site flow.config, not a repo-wide omnihop.config.json - keeps this test
   // independent of cwd/config-file discovery, same reasoning test/exit-codes.test.js
-  // documents for hand-building flow.json directly. output.path is pinned to an
-  // absolute path under siteDir.
+  // documents for hand-building flow.json directly. The default output.path puts the
+  // rows under siteDir (flow.config may not set it).
   const flow = JSON.parse(fs.readFileSync(path.join(siteDir, 'flow.json'), 'utf8'));
-  flow.config = { output: { mode: 'append', dedupeKey: ['Title'], path: path.join(siteDir, 'output.csv') } };
+  flow.config = { output: { mode: 'append', dedupeKey: ['Title'] } };
   fs.writeFileSync(path.join(siteDir, 'flow.json'), JSON.stringify(flow, null, 2));
 
   try {
@@ -79,7 +80,6 @@ test('output.mode: overwrite (the default) is unaffected - output.csv reflects o
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
   const flow = extractFlow(siteId);
-  flow.config = { output: { path: path.join(siteDir, 'output.csv') } };
   fs.writeFileSync(path.join(siteDir, 'flow.json'), JSON.stringify(flow, null, 2));
 
   try {

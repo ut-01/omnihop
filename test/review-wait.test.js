@@ -1,5 +1,7 @@
 // Regressions from the review of automatic waiting and row-identity page turns.
 // Local fixtures only (an intercepted origin, or a temp site directory).
+const { security, allowFileUrls } = require('./helpers/file-policy');
+allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -16,7 +18,7 @@ const { sitesDir } = require('./helpers/temp-sites');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 const ORIGIN = 'http://fixture.test';
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 500, quietMs: 300, settleTimeoutMs: 3000 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 500, quietMs: 300, settleTimeoutMs: 3000 };
 
 let browser;
 test.before(async () => { browser = await chromium.launch({ headless: true }); });

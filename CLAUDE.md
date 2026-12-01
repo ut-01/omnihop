@@ -48,6 +48,8 @@ headlessly against a local fixture. Verification of a real site is still done by
 
 Exit codes matter — they are the scheduled-job contract. `play` exits non-zero with a
 distinct code per cause (`src/constants.js#EXIT_CODE`, checked in this priority order):
+`16` security policy refusal (any `PolicyError`, from any command; ends the run, publishes
+no rows),
 `10` drift `BROKEN`, `11` any `SELECTOR_UNRESOLVED`, `14` any `ASSERT_FAILED` (an `assert`
 step's check failed — the page rendered fine but its state/data didn't match), `15` data
 suspect, `13` any other step error (`page-turn-failed`, `WAIT_TIMEOUT`, ...) or an aborted
@@ -186,6 +188,56 @@ replay skip a genuine step once that element went disabled.
 `ir.js` deliberately drops `action.ariaSnapshot` from steps (≈1KB each) to keep `flow.json`
 hand-editable; the full snapshots survive in `last-recording.actions.json`.
 
+### Browser launch: `src/browser.js` + `src/profile.js`
+
+`openBrowser()` is the only place a browser is launched (record, verify, play, `index.js`,
+`runFlow`'s own launch), so `browser.*` (`executablePath` for Brave, `channel`, `args`,
+`userAgent`, `viewport`, `locale`, `timezoneId`, `proxy`) and `profile.*` mean the same
+everywhere. Record and replay share the persistent profile `~/.omnihop/profiles/<id>`,
+keyed by the id the caller states, never by `flow.siteId` (a shared flow must not pick
+whose logins it gets). `runFlow` opens a saved profile only when given `siteId`,
+`userDataDir` or `profile.dir`. Invariants:
+
+- A persistent headless launch uses `channel: 'chromium'`. Playwright's default headless
+  shell takes no `SingletonLock`, so a second browser could open the same profile.
+- `<profile>.lock` (`files.acquireLock`) is held while a profile is open, and migration and
+  `clearTracking` happen under it.
+- A replay passes `flow` to `openBrowser`; without `flow.profileVersion` (stamped by a
+  recording that had a profile) it gets no saved state unless
+  `profile.reuseForUnstamped`.
+- Self-verify runs on `snapshotTo`: a copy of the profile taken before the recording, so
+  login and banner steps still have a target. It is removed afterwards.
+- `<profile>/omnihop-profile.json` (`profile.claimProfile`) binds a per-site profile to
+  one `sitesDir` and any marked profile to one browser. Only marked (or empty) directories
+  may be wiped.
+- `clearTracking` is passed only by the recorder; replay never wipes.
+- `config.js` runs `flow.config` through `policy.sanitizeFlowConfig` and project config
+  files through `sanitizeProjectConfig`: privileged keys throw, blank ones are dropped so
+  they cannot clear a user's setting. `~/.omnihop/config.json` is the user layer.
+
+### Security policy: `src/security.js` over `policy.js`, `security-file.js`, `secrets.js`
+
+A flow.json may be somebody else's, so replay denies by default. Invariants:
+
+- The policy comes only from `~/.omnihop/security.json`, `--security=<path>`, or library
+  `security` / `securityFile`. `loadConfig` refuses `security` keys in project config and
+  flows. `resolveSecurity` loads it once per command (`run --all` hands its own to each
+  site). `runFlow`, `verifyFlow` and `recordSite` never read a file: no `security` means
+  deny. `verifyFlow` passes options by name, so a new one must be added to its list.
+- Commands call `assertPreflight` before any browser, probe or display work.
+- Every URL from a flow or the command line goes through `gotoAllowed` (or
+  `classifyDetailHref` plus `assertLanded` for detail tabs, checked only if `goto`
+  succeeded).
+- Fills go through `fillWithSecrets` with the run's registry. Redact an error before it is
+  split or wrapped, and a row before it reaches `stats.records` or the chunk writer; `code`,
+  `type` and `path` are left alone. `log.js` redacts every line.
+- After a secret is typed (or from the start, with a saved profile and a flow that uses
+  secrets) no failure screenshot/HTML is written.
+- `PolicyError` is fatal at every depth (`isFatal`), is never recorded as a step error,
+  and `post-run.js` discards the run's rows.
+- Tests opt into `file:` fixtures with `test/helpers/file-policy.js`. Secrets need a
+  served page.
+
 ### Replay: `src/interpret.js` + `src/candidates.js`
 
 Three step kinds nest arbitrarily: `action`, `repeat`, `foreach`. The `flow.json` schema
@@ -291,8 +343,10 @@ every run regardless.
 `sites/<id>/`: `flow.json` (authoritative, hand-editable), `flow.js` (debug view),
 `last-recording.actions.json` (raw forensics), `fingerprint.json` + `history.jsonl` (drift),
 `failures/` (screenshot + HTML at the moment a step failed). `sites/_template/` is docs
-only and is skipped by `list`. Recording profiles are persisted in
-`os.tmpdir()/playright-profile-<id>` so cookie banners stay dismissed between sessions.
+only and is skipped by `list`. Browser profiles live outside it, in
+`~/.omnihop/profiles/<id>`. Tests must not touch the real one: `npm test` preloads
+`test/helpers/temp-home.js` (temp `HOME` and `TMPDIR`); a new test file that replays or
+records should require it, or a helper that does.
 
 ## Gotchas
 

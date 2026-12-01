@@ -115,6 +115,12 @@ async function verifyFlow(flow, options = {}) {
     maxDelayMs: options.maxDelayMs,
     resolveWaitMs: options.resolveWaitMs,
     chromiumArgs: options.chromiumArgs,
+    // Which browser to launch and which saved profile to open - see browser.js.
+    siteId: options.siteId,
+    sitesDir: options.sitesDir,
+    userDataDir: options.userDataDir,
+    browser: options.browser,
+    profile: options.profile,
     // Pass-through only - undefined when the caller (e.g. existing tests) doesn't know
     // about config.js, so runFlow's own ?? fallbacks to constants.js apply unchanged.
     settleTimeoutMs: options.settleTimeoutMs,
@@ -129,6 +135,9 @@ async function verifyFlow(flow, options = {}) {
     chunkBytesLimit: options.chunkBytesLimit,
     // Also pass-through only - see runFlow's own comment on onAssert.
     onAssert: options.onAssert,
+    // The approvals (policy.js); absent means deny.
+    security: options.security,
+    env: options.env,
   });
 
   // Only the data checks that need no history: verify never reads or writes the baseline.

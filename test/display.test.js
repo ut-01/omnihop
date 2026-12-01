@@ -4,6 +4,7 @@
 // what can be proven here without a live X server is the no-op paths. The spawn/dispose
 // path only runs when an `Xvfb` binary is actually found on PATH (test.skip otherwise) -
 // this file is written to also be correct on a real headless Linux CI box.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');

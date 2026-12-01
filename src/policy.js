@@ -33,10 +33,36 @@ const WEB_PROTOCOLS = new Set(['http:', 'https:']);
 
 // flow.config keys that do not grant anything by name but can defeat the rules above or
 // reach local data: Chromium switches (--ignore-certificate-errors,
-// --host-resolver-rules), a proxy, somebody's real browser profile, or file locations.
-const PRIVILEGED_FLOW_CONFIG_KEYS = Object.freeze([
-  'browser.args', 'browser.proxy', 'profile.dir', 'sitesDir', 'output.path',
+// --host-resolver-rules), a proxy, which binary is run, somebody's real browser profile,
+// or file locations. Each maps to the command-line flag that also sets it, if any.
+const PRIVILEGED_FLOW_CONFIG_FLAGS = {
+  'browser.args': '--no-sandbox, --disable-gpu or --disable-dev-shm-usage',
+  'browser.proxy': null,
+  'profile.dir': null,
+  sitesDir: '--sites-dir',
+  'output.path': '--out',
+  'browser.executablePath': null,
+  'browser.channel': null,
+  'profile.persist': null,
+  'profile.clearTracking': '--clear-tracking',
+  'profile.reuseForUnstamped': '--use-saved-profile',
+};
+const PRIVILEGED_FLOW_CONFIG_KEYS = Object.freeze(Object.keys(PRIVILEGED_FLOW_CONFIG_FLAGS));
+
+// The keys an omnihop.config.json found in (or named from) a project may not set, because
+// it can arrive together with a shared flow. They belong to the user: ~/.omnihop/config.json,
+// the environment, the command line or library options.
+const PRIVILEGED_PROJECT_CONFIG_KEYS = Object.freeze([
+  'browser.executablePath', 'browser.args', 'browser.proxy', 'browser.channel', 'profile.dir',
+  'profile.reuseForUnstamped',
 ]);
+
+// Values that grant nothing and are a real choice: switching the saved profile off.
+const HARMLESS_VALUES = { 'profile.persist': false };
+// Values that say nothing (`init` writes them): dropped, so they override no one.
+const isBlank = (dotted, value) => value === undefined || value === null
+  || (Array.isArray(value) && !value.length)
+  || (dotted === 'profile.reuseForUnstamped' && value === false);
 
 class PolicyError extends Error {
   constructor(code, message, problems = []) {
@@ -364,14 +390,72 @@ function assertNoProjectSecurity(config, filePath = 'project config') {
   }
 }
 
-// Which of PRIVILEGED_FLOW_CONFIG_KEYS a flow.config sets to something non-empty.
-function findPrivilegedFlowConfigKeys(flowConfig) {
-  if (!isObject(flowConfig)) return [];
-  const isSet = (value) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length);
-  return PRIVILEGED_FLOW_CONFIG_KEYS.filter((dotted) => {
+// Both spellings a layer accepts: nested, and a literal dotted key.
+const valuesOf = (config, dotted) => {
+  const [head, tail] = dotted.split('.');
+  return [own(config, dotted), tail === undefined ? undefined : own(own(config, head), tail)];
+};
+
+// Which of `keys` a config layer sets to something that matters.
+function findKeysSet(config, keys) {
+  if (!isObject(config)) return [];
+  return keys.filter((dotted) => valuesOf(config, dotted)
+    .some((value) => !isBlank(dotted, value) && value !== HARMLESS_VALUES[dotted]));
+}
+
+// A copy of a layer without the blank values of `keys`.
+function dropBlank(config, keys) {
+  if (!isObject(config)) return config;
+  const clean = { ...config };
+  for (const dotted of keys) {
     const [head, tail] = dotted.split('.');
-    return isSet(own(flowConfig, dotted)) || (tail !== undefined && isSet(own(own(flowConfig, head), tail)));
-  });
+    if (has(clean, dotted) && isBlank(dotted, clean[dotted])) delete clean[dotted];
+    if (tail !== undefined && isObject(clean[head]) && has(clean[head], tail) && isBlank(dotted, clean[head][tail])) {
+      clean[head] = { ...clean[head] };
+      delete clean[head][tail];
+    }
+  }
+  return clean;
+}
+
+// Which of PRIVILEGED_FLOW_CONFIG_KEYS a flow.config sets.
+const findPrivilegedFlowConfigKeys = (flowConfig) => findKeysSet(flowConfig, PRIVILEGED_FLOW_CONFIG_KEYS);
+
+// "set it in ..., with REPLAYRIGHT_X, or with --flag": where a key may come from instead.
+// The environment variable names follow config.js's convention (envNameFor).
+function whereToSet(key) {
+  const env = `REPLAYRIGHT_${key.split('.').map((s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()).join('_')}`;
+  const file = PRIVILEGED_PROJECT_CONFIG_KEYS.includes(key) ? '~/.omnihop/config.json' : 'omnihop.config.json';
+  const flag = PRIVILEGED_FLOW_CONFIG_FLAGS[key];
+  return `${key} (set it in ${file}, with ${env}${flag ? `, or with ${flag}` : ''})`;
+}
+
+// The refusal, naming where each key may be set instead.
+function privilegedFlowConfigMessage(keys) {
+  return 'flow.json "config" may not set these, because a shared flow could use them to run a program, '
+    + 'intercept traffic, write files or use saved logins (profile.persist may only be false). '
+    + `Remove them from flow.json: ${keys.map(whereToSet).join('; ')}.`;
+}
+
+// Throws if a flow.config sets a privileged key. Returns the config without blank values of
+// those keys, so a flow cannot clear what the user configured either.
+function sanitizeFlowConfig(flowConfig) {
+  const found = findPrivilegedFlowConfigKeys(flowConfig);
+  if (found.length) throw new PolicyError('FLOW_PRIVILEGED_KEY', privilegedFlowConfigMessage(found));
+  return dropBlank(flowConfig, PRIVILEGED_FLOW_CONFIG_KEYS);
+}
+
+// The same for an omnihop.config.json belonging to a project.
+function sanitizeProjectConfig(config, filePath) {
+  const found = findKeysSet(config, PRIVILEGED_PROJECT_CONFIG_KEYS);
+  if (found.length) {
+    throw new PolicyError(
+      'PROJECT_PRIVILEGED_KEY',
+      `${filePath} may not set these, because a project config can arrive together with a shared flow. `
+      + `Move them out of it: ${found.map(whereToSet).join('; ')}. Library callers can pass them as options.`
+    );
+  }
+  return dropBlank(config, PRIVILEGED_PROJECT_CONFIG_KEYS);
 }
 
 // --- navigation ------------------------------------------------------------------
@@ -470,6 +554,9 @@ module.exports = {
   assertNoFlowSecurity,
   assertNoProjectSecurity,
   findPrivilegedFlowConfigKeys,
+  privilegedFlowConfigMessage,
+  sanitizeFlowConfig,
+  sanitizeProjectConfig,
   assertNavigationAllowed,
   classifyDetailHref,
   findDisallowedFlowUrls,

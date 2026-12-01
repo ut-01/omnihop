@@ -1,5 +1,6 @@
 // End to end: data quality gates, protected output files, baseline handling and `accept`,
 // driven through the real play()/verify() and CLI against a local page.
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -28,7 +29,7 @@ async function withSite(opts, fn) {
 
 test('DATA_SUSPECT is exit code 15 and no existing code moved', () => {
   assert.deepStrictEqual({ ...EXIT_CODE }, {
-    OK: 0, DRIFT_BROKEN: 10, SELECTOR_UNRESOLVED: 11, ZERO_ACTIONS: 12, ABORTED: 13, ASSERT_FAILED: 14, DATA_SUSPECT: 15,
+    OK: 0, DRIFT_BROKEN: 10, SELECTOR_UNRESOLVED: 11, ZERO_ACTIONS: 12, ABORTED: 13, ASSERT_FAILED: 14, DATA_SUSPECT: 15, SECURITY_BLOCKED: 16,
   });
 });
 

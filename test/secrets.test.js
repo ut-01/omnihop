@@ -1,16 +1,21 @@
 // {{env:NAME}} placeholders in a recorded fill step's text, resolved at replay time
 // only (see src/secrets.js). Proven both as a pure unit (resolveSecrets/findSecretRefs)
 // and end-to-end through runFlow against a local fixture.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const fs = require('node:fs');
+const http = require('node:http');
 const { chromium } = require('playwright');
 
 const { resolveSecrets, findSecretRefs } = require('../src/secrets');
 const { runFlow } = require('../src/interpret');
 
-const fixture = (...parts) => pathToFileURL(path.join(__dirname, 'fixtures', ...parts)).href;
+// Secrets are only ever typed into approved http(s) pages, so the fixture is served.
+const PAGE = fs.readFileSync(path.join(__dirname, 'fixtures', 'fill', 'index.html'));
+let origin;
+const approving = (...names) => ({ env: Object.fromEntries(names.map((n) => [n, [{ origin, anyField: true }]])) });
 const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
 
 // Wrapped in a `repeat` (times: 1) because only repeat/foreach catch and record an
@@ -18,7 +23,7 @@ const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
 // reject runFlow()'s promise entirely, which is not what this suite is testing.
 const fillFlow = (text) => ({
   siteId: 'fixture-fill',
-  startUrl: fixture('fill', 'index.html'),
+  startUrl: `${origin}/`,
   steps: [
     {
       kind: 'repeat',
@@ -75,8 +80,21 @@ test('findSecretRefs returns an empty list for a flow with no placeholders', () 
 // --- end-to-end through runFlow --------------------------------------------------
 
 let browser;
-test.before(async () => { browser = await chromium.launch({ headless: true }); });
-test.after(async () => { await browser?.close(); });
+let server;
+test.before(async () => {
+  server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(PAGE);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true });
+});
+test.after(async () => {
+  await browser?.close();
+  server.closeAllConnections();
+  server.close();
+});
 
 async function withPage(fn) {
   const context = await browser.newContext();
@@ -94,6 +112,7 @@ test('a {{env:NAME}} placeholder is resolved against the real value at replay ti
       page,
       ...FAST,
       env: { MY_TEST_SECRET: 'correct-horse-battery-staple' },
+      security: approving('MY_TEST_SECRET'),
     });
     assert.deepStrictEqual(stats.errors, [], 'the fill step should succeed');
     assert.strictEqual(await page.locator('#secret-field').inputValue(), 'correct-horse-battery-staple');
@@ -110,7 +129,9 @@ test('a normal literal fill value with no placeholder behaves exactly as before'
 
 test('a missing env var fails the fill step rather than typing the literal placeholder', async () => {
   await withPage(async (page) => {
-    const stats = await runFlow(fillFlow('{{env:NEVER_SET_VAR}}'), { page, ...FAST, env: {} });
+    const stats = await runFlow(fillFlow('{{env:NEVER_SET_VAR}}'), {
+      page, ...FAST, env: {}, security: approving('NEVER_SET_VAR'),
+    });
     assert.ok(stats.errors.length > 0, 'the fill step should be recorded as a failure');
     assert.match(stats.errors[0].message, /NEVER_SET_VAR/);
     assert.strictEqual(await page.locator('#secret-field').inputValue(), '', 'the placeholder string must never reach the page');

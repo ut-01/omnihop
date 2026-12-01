@@ -2,6 +2,7 @@
 // `field:pick:<key>` markers into `extract` steps, interpret.js's runExtract
 // accumulating rows in stats.records, and output.js turning those rows into CSV/JSON -
 // plus a driven end-to-end recording that exercises the real in-page overlay code.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -146,7 +147,7 @@ test('no marker or picker action from the field pills leaks into the flow', () =
 
 // --- interpret.js: runExtract accumulates rows, never throws --------------------
 
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
 
 let browser;
 test.before(async () => { browser = await chromium.launch({ headless: true }); });

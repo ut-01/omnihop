@@ -1,5 +1,6 @@
 // Real-browser behaviour of the toolbar: keyboard use, cancelling, refusals, messages,
 // panels and isolation from the page.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -16,6 +17,7 @@ test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function record(siteId, drive, { url = fixture('index.html'), viewport = { width: 1280, height: 800 } } = {}) {
   const result = await recordSite({
+    security,
     siteId,
     url,
     headless: true,

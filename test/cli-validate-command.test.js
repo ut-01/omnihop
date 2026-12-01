@@ -1,6 +1,7 @@
 // cli-validate-command.test.js - `validate --id=<id>` (src/cli.js's cmdValidate), a static
 // no-browser/no-network shape check over src/flow-validate.js. execSync-against-a-tmp-
 // sites-dir pattern, same as test/cli-tag-command.test.js.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

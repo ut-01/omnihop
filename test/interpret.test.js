@@ -1,5 +1,6 @@
 // Phase 2 gate: the interpreter's loop semantics, proven against local HTML rather
 // than against a live careers site. Everything here is deterministic and offline.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -13,7 +14,7 @@ const fixture = (...parts) => pathToFileURL(path.join(__dirname, 'fixtures', ...
 
 // Zero throttle: the delays exist to be polite to real sites, and 30 navigations at
 // ~1s each would make this suite useless as a fast feedback loop.
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
 
 let browser;
 test.before(async () => { browser = await chromium.launch({ headless: true }); });

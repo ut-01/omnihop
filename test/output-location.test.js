@@ -1,6 +1,7 @@
 // The DEFAULT output.path follows the resolved sites directory, so `--sites-dir X` never
 // splits one run's artifacts between X and <cwd>/sites. An explicit output.path keeps
 // resolving against the config rootDir.
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

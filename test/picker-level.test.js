@@ -5,6 +5,7 @@
 // Chromium layout (hit-testing has no meaning without one). Everything after it drives
 // real recording sessions (recordSite's `drive` seam) through the stepper's real
 // buttons and keys - __debugLevelState() is only ever READ, to assert on.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -151,7 +152,7 @@ test('a table row is reachable: container steps to tbody, item steps from a cell
   assert.ok(foreach.body.some((s) => s.scope === 'item'), 'the Apply click is scoped to the row');
   assert.ok(actions.some((a) => (a.selector || '').includes('playright:ui:level:use')), 'the Use click was recorded, and dropped as a ui marker');
 
-  const { ok, reasons, stats } = await verifyFlow(flow, { headless: true, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
+  const { ok, reasons, stats } = await verifyFlow(flow, { headless: true, security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
   assert.strictEqual(stats.foreachIterations, 5);
   assert.ok(ok, `should verify clean; reasons: ${reasons.join('; ')}`);
 });

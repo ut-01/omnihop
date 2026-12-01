@@ -3,6 +3,7 @@
 // hand-edited (see sites/_template/README.md's "run --all and tags" section, and
 // enumerateSitesForRun's --tag filter in cli.js). Closes the loop end-to-end: a tag added
 // this way is picked up by `run --all --tag=<name>`.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

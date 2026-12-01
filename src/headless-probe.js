@@ -8,6 +8,7 @@
 // request, no browser launch) and self-corrects on every record/verify run rather than
 // needing to be diagnosed and hand-set once.
 const { HEADLESS_PROBE_TIMEOUT_MS } = require('./constants');
+const { assertNavigationAllowed } = require('./policy');
 
 // Deliberately NOT a browser User-Agent - the point is to resemble the kind of request a
 // scheduled headless run most closely approximates at the network layer, not to pass as a
@@ -17,7 +18,9 @@ const USER_AGENT = 'curl/8.0';
 // `timeoutMs` is config.js's `timeouts.probeMs` - cli.js resolves and passes it once a
 // config is loaded. Defaults to the constants.js value, so a caller that knows nothing
 // about config.js (every existing test, and any direct call) is unaffected.
-async function probeRequiresHeaded(url, { timeoutMs = HEADLESS_PROBE_TIMEOUT_MS } = {}) {
+async function probeRequiresHeaded(url, { timeoutMs = HEADLESS_PROBE_TIMEOUT_MS, security } = {}) {
+  // `url` is a flow's startUrl: refused here exactly as the browser would refuse it.
+  assertNavigationAllowed(url, { security, startUrl: true });
   try {
     const res = await fetch(url, {
       method: 'GET',

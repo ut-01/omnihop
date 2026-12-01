@@ -17,17 +17,16 @@
 //     the overlay allows at most one F in flight, and per-step pairings are
 //     cross-checked against the action's own accessible name (see ir.js).
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const { randomUUID } = require('crypto');
-const { chromium } = require('playwright');
 
 const { buildOverlayScript } = require('./ui-bundle');
 const { buildFlow } = require('./ir');
 const { isOverlayAction, parseMarker } = require('./generalize');
-const { MARKER_PREFIX, CHROMIUM_ARGS } = require('./constants');
+const { MARKER_PREFIX } = require('./constants');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
-const { clearTrackingData } = require('./profile');
+const { openBrowser, PROFILE_VERSION } = require('./browser');
+const { assertNavigationAllowed } = require('./policy');
+const { gotoAllowed } = require('./security');
 const { ensureDisplay } = require('./display');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -105,33 +104,35 @@ function countSteps(steps) {
 // waiting for a person to close the browser, so the whole record -> flow.json -> verify
 // loop can be exercised headlessly against a local fixture. Recording a browser session
 // is otherwise the one part of this system that cannot be tested.
-// `clearTracking` is OFF by default: the stable profile dir this function already uses
-// is what lets cookie banners and login state persist across recording sessions instead
-// of being re-fought every time, and a flow that depends on being logged in would break
-// if that state were wiped on every run. Turn it on only for a site where you deliberately
-// want every recording to start logged-out and cookie-free (see profile.js).
+// The browser and its profile come from browser.js, which replay shares, so what is logged
+// into here is still logged in on `verify` and `play`. `browser` is config.js's browser.*;
+// `persist` and `dir` are profile.persist and profile.dir. `userDataDir` is a
+// higher-priority override: the test seam, whose caller owns that directory.
 //
-// `persist` (config.js's profile.persist, default true) picks WHICH directory backs the
-// profile: true keeps today's stable `os.tmpdir()/playright-profile-<siteId>` dir, so
-// cookie/session state survives between recordings of the same site; false launches
-// against a fresh, uniquely-named temp dir that is removed again once this run ends, so
-// nothing survives to the next one. `dir` (profile.dir) overrides the stable path with a
-// caller-chosen location - e.g. somewhere outside the OS temp dir that survives a reboot.
-// `userDataDir` remains a separate, higher-priority override: it is the test seam every
-// test file in this repo already passes its own throwaway dir through, and callers that
-// pass it own that directory's lifecycle themselves (it is never auto-removed here).
+// `clearTracking` is OFF by default: the saved profile is what lets cookie banners and
+// login state persist, and a flow that depends on being logged in would break if that state
+// were wiped. Turn it on only for a site where you deliberately want every recording to
+// start and end logged-out (see profile.js).
 async function recordSite({
   siteId, url, drive = null, headless = false, userDataDir, viewport, clearTracking = false,
   persist = true, dir = null,
   display = 'auto', screen,
-  // EXTRA Chromium args, appended to constants.js's CHROMIUM_ARGS - not a replacement.
-  // This is config.js's browser.args layer; cli.js is what actually resolves and passes
-  // it. Defaults to none, so every existing caller (all current tests) is unaffected.
+  browser = {},
+  // EXTRA Chromium args, on top of browser.args.
   chromiumArgs = [],
+  // A directory that receives the profile as it was before this recording, for the replay
+  // that checks it.
+  snapshotTo,
   // config.js's resolved sitesDir (Phase 5.4's --sites-dir). Defaults to the repo's own
   // sites/, matching every pre-5.4 caller's behavior unchanged.
   sitesDir = path.join(REPO_ROOT, 'sites'),
+  // The approvals (policy.js), already loaded; only a file: start URL needs one here.
+  security,
 }) {
+  // Refused before anything is created or opened. Where the person goes afterwards is
+  // theirs to choose.
+  assertNavigationAllowed(url, { security, startUrl: true });
+
   // `npx playwright codegen` has no flag to inject our own overlay, and the eventSink we
   // need is only wired up when the recorder runs in api mode - which the CLI never does.
   // So we drive the recorder ourselves.
@@ -150,26 +151,6 @@ async function recordSite({
   const paths = sitePaths(siteId, sitesDir);
   fs.mkdirSync(paths.dir, { recursive: true });
 
-  // Resolve which directory backs the persistent context. Priority: an explicit
-  // `userDataDir` (test seam, caller-owned lifecycle) > `dir` (profile.dir, a
-  // caller-pinned stable location) > `persist: true`'s stable per-site convention >
-  // `persist: false`'s fresh, unique-per-run temp dir. Only the last of these is ours to
-  // clean up afterward - the other three are either explicitly caller-managed or meant to
-  // survive the run by design.
-  let profileDir;
-  let ephemeralProfileDir = false;
-  if (userDataDir) {
-    profileDir = userDataDir;
-  } else if (dir) {
-    profileDir = dir;
-  } else if (persist) {
-    profileDir = path.join(os.tmpdir(), `playright-profile-${siteId}`);
-  } else {
-    profileDir = path.join(os.tmpdir(), `playright-profile-${siteId}-${randomUUID()}`);
-    ephemeralProfileDir = true;
-  }
-  if (clearTracking) clearTrackingData(profileDir);
-
   // Recording is a real headed Chromium window by design (CLAUDE.md: "record a browser
   // flow once in a real Chromium window") - a person clicks the R/F buttons in it. On a
   // normal desktop DISPLAY is already set and this is a no-op; on a headless Linux/cloud
@@ -178,28 +159,35 @@ async function recordSite({
   const displayHandle = headless ? { dispose: () => {} } : await ensureDisplay({ mode: display, screen });
 
   try {
-    return await recordSession({
-      siteId, url, drive, headless, viewport, clearTracking, profileDir, paths, chromiumArgs,
+    const session = await openBrowser({
+      siteId,
+      userDataDir,
+      browser: viewport ? { ...browser, viewport } : browser,
+      profile: { persist, dir },
+      headless,
+      // The real window size, unless a viewport was asked for.
+      viewport: null,
+      extraArgs: chromiumArgs,
+      clearTracking,
+      sitesDir,
+      snapshotTo,
     });
+    try {
+      return await recordSession({
+        siteId, url, drive, security, context: session.context, paths, savedProfile: !!session.profileDir,
+      });
+    } finally {
+      // Also wipes the profile again when clearTracking asked for it.
+      await session.close();
+    }
   } finally {
-    // Same tier as the browser-close path below, not a separate afterthought: an
-    // orphaned Xvfb process per recording session is a real leak on a long-lived box.
+    // Same tier as the browser close, not a separate afterthought: an orphaned Xvfb
+    // process per recording session is a real leak on a long-lived box.
     displayHandle.dispose();
-    // A fresh temp dir generated for `persist: false` is just as much a leak as the Xvfb
-    // process above if nobody removes it - each run would otherwise accumulate its own
-    // never-reused profile directory forever. Only OUR generated dir is removed; a
-    // caller-supplied `userDataDir` or `dir` stays, since it is not ours to delete.
-    if (ephemeralProfileDir) fs.rmSync(profileDir, { recursive: true, force: true });
   }
 }
 
-async function recordSession({ siteId, url, drive, headless, viewport, clearTracking, profileDir, paths, chromiumArgs = [] }) {
-  const context = await chromium.launchPersistentContext(profileDir, {
-    headless,
-    viewport: viewport ?? null,
-    args: [...CHROMIUM_ARGS, ...chromiumArgs],
-  });
-
+async function recordSession({ siteId, url, drive, security, context, paths, savedProfile }) {
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
@@ -236,9 +224,9 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
 
   await context.addInitScript({ content: buildOverlayScript({ markerPrefix: MARKER_PREFIX }) });
 
-  // launchPersistentContext() already opened a page before we could listen for the
-  // 'page' event, so that first page's close would otherwise go unnoticed and the
-  // context would never emit Close.
+  // The context already has a page, opened before we could listen for the 'page' event,
+  // so that first page's close would otherwise go unnoticed and the context would never
+  // emit Close.
   const trackPage = (page) => {
     page.on('close', () => {
       if (context.pages().length === 0) context.close().catch(() => {});
@@ -318,7 +306,7 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
   // never hits zero in between and does not trip the close handler above.
   const page = await context.newPage();
   if (initialPage && initialPage !== page) await initialPage.close();
-  await page.goto(url);
+  await gotoAllowed(page, url, { security, startUrl: true });
 
   if (drive) {
     try {
@@ -339,12 +327,9 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
   process.removeListener('SIGINT', onSigint);
   await Promise.allSettled(pending);
 
-  // Belt and braces: wipe again on the way out, so nothing this session accumulated
-  // (a cookie set on the very first page load, before we could have cleared it) is
-  // still sitting on disk waiting for the NEXT run to inherit it either.
-  if (clearTracking) clearTrackingData(profileDir);
-
   const { flow, warnings } = buildFlow({ siteId, url, actionLog, overlayEvents });
+  // Lets replay use the saved profile (see browser.js).
+  if (savedProfile) flow.profileVersion = PROFILE_VERSION;
 
   fs.writeFileSync(paths.actions, JSON.stringify({ actionLog, overlayEvents }, null, 2));
   fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
@@ -354,7 +339,7 @@ async function recordSession({ siteId, url, drive, headless, viewport, clearTrac
   for (const warning of warnings) logWarn(`${warning.type}: ${warning.message}`);
   if (!flow.steps.length) logError('Nothing replayable was recorded.');
 
-  return { flow, warnings, paths };
+  return { flow, warnings, paths, savedProfile };
 }
 
 module.exports = { recordSite, sitePaths, countSteps, enrichCandidates };

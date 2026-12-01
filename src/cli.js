@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const { parseArgs } = require('util');
-const { chromium } = require('playwright');
 
 const { recordSite, sitePaths: recordSitePaths, countSteps } = require('./record');
 const { verifyFlow } = require('./verify');
@@ -14,10 +13,14 @@ const drift = require('./drift');
 const { probeRequiresHeaded } = require('./headless-probe');
 const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = require('./log');
 const { runsDir } = require('./run-record');
-const { CHROMIUM_ARGS, EXIT_CODE } = require('./constants');
+const { EXIT_CODE } = require('./constants');
 const { ensureDisplay } = require('./display');
+const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./browser');
+const {
+  PolicyError, assertNoFlowSecurity, assertNavigationAllowed, findPrivilegedFlowConfigKeys, privilegedFlowConfigMessage,
+} = require('./policy');
 const { loadConfig, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
-const { findSecretRefs } = require('./secrets');
+const { resolveSecurity, inspectFlow, assertPreflight } = require('./security');
 const { validateFlow } = require('./flow-validate');
 // index.js's play() - the same orchestration `play --id=<id>` runs (config resolution,
 // Xvfb setup, drift capture, run-record writing) - reused as-is for each site `run --all`
@@ -44,10 +47,12 @@ Usage: node src/cli.js <command> [options]
                                  selector could not resolve, 12 zero actions ran, 13
                                  aborted mid-run or another step failed, 14 an assert
                                  failed, 15 the extracted data looks wrong. 1 means the
-                                 run could not start or crashed. Rows reach the output
-                                 file only from a run that exits 0; otherwise they go to
-                                 <name>.rejected.<time>.<ext>. With a --times the
-                                 baseline was not made with, they go to
+                                 run could not start or crashed. 16 (any command): the
+                                 security policy refused a URL, a secret or a setting;
+                                 it outranks the others and keeps no rows. Rows reach
+                                 the output file only from a run that exits 0; otherwise
+                                 they go to <name>.rejected.<time>.<ext>. With a --times
+                                 the baseline was not made with, they go to
                                  <name>.times-<n>.<ext>.
   verify --id <id>               Replay and report, without updating the fingerprint.
                                  Sets flow.json's "verified". Rows go to
@@ -93,8 +98,12 @@ Options:
                                  requiresHeaded directly.
   --clear-tracking               record only. Wipe cookies/storage from the profile dir
                                  before and after recording, so the session starts and
-                                 ends logged-out. Off by default - the profile persists
-                                 so cookie banners and logins survive between sessions.
+                                 ends logged-out. Off by default - record, verify and
+                                 play share one profile per site in
+                                 ~/.omnihop/profiles/<id>, so cookie banners and logins
+                                 carry over. Replay never wipes it.
+  --use-saved-profile            Replay a flow that has no profileVersion (recorded for a
+                                 fresh browser) with the saved profile anyway.
   --times <n>                    Override every repeat block's iteration count. Capped by
                                  config.repeat.maxTimes (default 50) - raise it in
                                  omnihop.config.json if you really mean more.
@@ -102,6 +111,12 @@ Options:
                                  JSON by extension). Default <sites-dir>/<id>/output.csv.
                                  Written only if the flow tags at least one field.
   --sites-dir <path>             Where per-site recordings live. Default ./sites.
+  --security <path>              record/verify/play/run/validate. The approvals file that
+                                 says which sites may receive each {{env:NAME}} secret and
+                                 whether local file: pages are allowed. Default
+                                 ~/.omnihop/security.json; without one, no secret is typed
+                                 and no file: page is opened. Never read from flow.json or
+                                 omnihop.config.json.
   --force                        init only. Overwrite an existing omnihop.config.json
                                  instead of refusing to run.
   --all                          run only. Required - batch-plays every recorded site
@@ -161,16 +176,8 @@ function loadFlow(siteId, sitesDir) {
   return flow;
 }
 
-// Fails fast, before any browser/display work, when a flow references a
-// {{env:NAME}} secret placeholder (see secrets.js) whose env var isn't set. Without
-// this, a misconfigured cron job's env would only surface as a step failure deep
-// inside a headed/Xvfb run - this turns it into a one-line error in under a second.
-function assertSecretsPresent(flow) {
-  const missing = findSecretRefs(flow.steps).filter((name) => process.env[name] === undefined);
-  if (missing.length) {
-    throw new Error(`missing environment variable(s) required by this flow's {{env:...}} placeholders: ${missing.join(', ')}`);
-  }
-}
+// The approvals for this command: --security=<path>, else ~/.omnihop/security.json.
+const securityFrom = (args) => resolveSecurity({ securityFile: args.security });
 
 // Applied recursively so a one-off `--times 2` smoke run does not need flow.json edited.
 // This stays cli.js's own post-load step rather than something config.js does: rewriting
@@ -195,11 +202,11 @@ function runFlowOptionsFrom(config) {
     maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
     repeatMaxTimes: config.repeat.maxTimes,
-    // browser.args is EXTRA args appended to constants.js's CHROMIUM_ARGS (see
-    // config.js) - this already carries whatever --disable-dev-shm-usage/--disable-gpu/
-    // --no-sandbox mapped to via configFromCliArgs, so cli.js has no need to rebuild
-    // that list by hand a second time.
-    chromiumArgs: config.browser.args,
+    // Consumed by browser.js. browser.args already carries whatever
+    // --disable-dev-shm-usage/--disable-gpu/--no-sandbox mapped to via configFromCliArgs.
+    browser: config.browser,
+    profile: config.profile,
+    sitesDir: resolveSitesDir(config),
   };
 }
 
@@ -216,42 +223,17 @@ function sitePaths(siteId, sitesDir) {
   };
 }
 
-// A headed launch needs a real X display. On a normal desktop DISPLAY is already set
-// and ensureDisplay() is a no-op; on an unattended headless Linux box (the actual point
-// of `play` on a `requiresHeaded` site) it stands up a scoped Xvfb here. Skipped
-// entirely when going headless - no display is needed, and ensureDisplay() would only
-// do pointless work (or worse, throw over a missing Xvfb binary nobody needed).
-async function withPage(headless, fn, displayArgs = {}, extraArgs = []) {
-  const displayHandle = headless ? { dispose: () => {} } : await ensureDisplay({ mode: displayArgs.display, screen: displayArgs.screen });
-  try {
-    const allArgs = [...CHROMIUM_ARGS, ...extraArgs];
-    const browser = await chromium.launch({ headless, args: allArgs });
-    try {
-      const context = await browser.newContext();
-      return await fn(await context.newPage());
-    } finally {
-      await browser.close().catch(() => {});
-    }
-  } finally {
-    // Same finally-tier as the browser close above, not a separate afterthought: an
-    // orphaned Xvfb process is exactly the leak this module exists to prevent, and it
-    // must be reaped on every exit path, including one where chromium.launch() itself
-    // threw.
-    displayHandle.dispose();
-  }
-}
-
 // Sets flow.requiresHeaded, either from an explicit --requires-headed override or from the
 // "curl equivalent" probe (see headless-probe.js). Shared by record and verify - both
 // re-check on every run rather than diagnosing once and trusting it forever, since a site's
 // bot-protection posture can change over time just as its selectors can.
-async function resolveRequiresHeaded(flow, args, config) {
+async function resolveRequiresHeaded(flow, args, config, security) {
   if (args.requiresHeaded !== undefined) {
     flow.requiresHeaded = args.requiresHeaded;
     logInfo(`requiresHeaded set explicitly via --requires-headed=${args.requiresHeaded}`, { event: EVENT.REQUIRES_HEADED_RESOLVED });
     return;
   }
-  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs });
+  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs, security });
   flow.requiresHeaded = probe.requiresHeaded;
   logInfo(`headless capability: ${probe.reason} -> requiresHeaded=${probe.requiresHeaded}`, { event: EVENT.REQUIRES_HEADED_RESOLVED });
 }
@@ -264,14 +246,19 @@ async function cmdRecord(args) {
   const config = loadConfig({ cwd: process.cwd(), cliOverrides: { sitesDir: args.sitesDir }, cliArgs: args });
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
+  const security = securityFrom(args);
+  // recordSite() checks this too; here it comes before any display is started.
+  assertNavigationAllowed(args.url, { security, startUrl: true });
 
   // Recording is always headed - it needs a real Chromium window for the R/F buttons to
   // be clicked in - and the self-verify replay just below defaults headed too, so this
   // covers the whole command with one Xvfb instance rather than starting/stopping it
   // twice. On a normal desktop DISPLAY is already set and this is a no-op.
   const displayHandle = await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
+  const snapshot = makeSnapshot();
   try {
-    const { flow, paths } = await recordSite({
+    const { flow, paths, savedProfile } = await recordSite({
+      snapshotTo: snapshot.dir,
       siteId: args.id,
       url: args.url,
       clearTracking: config.profile.clearTracking,
@@ -279,14 +266,26 @@ async function cmdRecord(args) {
       dir: config.profile.dir,
       display: config.display.mode,
       screen: config.display.screen,
-      chromiumArgs: config.browser.args,
+      browser: config.browser,
       sitesDir: resolvedSitesDir,
+      security,
     });
     resetBaseline({ siteId: args.id, siteDir: paths.dir });
     if (!flow.steps.length) process.exitCode = 1;
     if (!flow.steps.length) return;
 
-    await resolveRequiresHeaded(flow, args, config);
+    const emitted = path.join(paths.dir, 'flow.js');
+    try {
+      assertPreflight(flow, { security });
+    } catch (err) {
+      // The recording is kept, marked as never having passed.
+      flow.verified = false;
+      fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+      fs.writeFileSync(emitted, emitFlow(flow));
+      logWarn(`the recording is saved in ${path.relative(process.cwd(), paths.flow)} but was not checked`);
+      throw err;
+    }
+    await resolveRequiresHeaded(flow, args, config, security);
 
     logInfo('');
     logInfo('Replaying the recording now to check it actually works...');
@@ -294,7 +293,9 @@ async function cmdRecord(args) {
       headless: args.headless ?? false,
       artifactsDir: paths.failures,
       quality: config.quality,
+      security,
       ...runFlowOptionsFrom(config),
+      ...selfVerifyLaunch({ siteId: args.id, savedProfile, snapshotDir: snapshot.dir }),
     });
 
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
@@ -303,12 +304,12 @@ async function cmdRecord(args) {
     flow.verified = ok;
     fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
 
-    const emitted = path.join(paths.dir, 'flow.js');
     fs.writeFileSync(emitted, emitFlow(flow));
     logInfo(`Readable view written to ${path.relative(process.cwd(), emitted)} (debug only - flow.json is what runs).`);
 
     if (!ok) process.exitCode = 1;
   } finally {
+    snapshot.remove();
     displayHandle.dispose();
   }
 }
@@ -320,16 +321,18 @@ async function cmdVerify(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = loadFlow(args.id, resolvedSitesDir);
-  assertSecretsPresent(flow);
 
   // Loaded AFTER the flow so flow.json's own `config` key (per-site tuning a human wrote
   // down by hand) takes part as the flow.config layer, one step under CLI flags.
   const configWithCliArgs = loadConfig({ cwd: process.cwd(), flow, cliOverrides: { sitesDir: args.sitesDir }, cliArgs: args });
   setLogFormat(configWithCliArgs.log.format);
 
+  const security = securityFrom(args);
+  assertPreflight(flow, { security });
+
   // Resolved and persisted BEFORE any `--times` override below - that override is a
   // one-off smoke-run convenience and must never leak into the saved flow.json.
-  await resolveRequiresHeaded(flow, args, configWithCliArgs);
+  await resolveRequiresHeaded(flow, args, configWithCliArgs, security);
   fs.writeFileSync(sitePaths(args.id, resolvedSitesDir).flow, JSON.stringify(flow, null, 2));
 
   if (args.times !== undefined) overrideTimes(flow.steps, args.times);
@@ -348,6 +351,8 @@ async function cmdVerify(args) {
       headless: verifyHeadless,
       artifactsDir: sitePaths(args.id, resolvedSitesDir).failures,
       quality: configWithCliArgs.quality,
+      siteId: args.id,
+      security,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
     }));
@@ -372,9 +377,10 @@ async function cmdPlay(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = loadFlow(args.id, resolvedSitesDir);
-  assertSecretsPresent(flow);
   const configWithCliArgs = loadConfig({ cwd: process.cwd(), flow, cliOverrides: { sitesDir: args.sitesDir }, cliArgs: args });
   setLogFormat(configWithCliArgs.log.format);
+  const security = securityFrom(args);
+  assertPreflight(flow, { security });
 
   if (args.times !== undefined) overrideTimes(flow.steps, args.times);
   if (!flow.verified) logWarn('this flow has never passed verification; run `verify --id ' + args.id + '` before trusting it');
@@ -385,16 +391,26 @@ async function cmdPlay(args) {
   // headless UNLESS this site was auto-detected (or --requires-headed'd, at record/verify
   // time) as needing headed mode - see headless-probe.js.
   const output = openOutput({ config: configWithCliArgs, siteId: args.id, siteDir: paths.dir, command: 'play' });
-  const { stats, fingerprint } = await guardOutput(output, () => withPage(args.headless ?? !flow.requiresHeaded, async (page) => {
+  const launch = {
+    flow,
+    siteId: args.id,
+    sitesDir: resolvedSitesDir,
+    headless: args.headless ?? !flow.requiresHeaded,
+    browser: configWithCliArgs.browser,
+    profile: configWithCliArgs.profile,
+  };
+  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithCliArgs.display, async (page, { profileDir }) => {
     const runStats = await runFlow(flow, {
       page,
+      savedProfile: !!profileDir,
+      security,
       artifactsDir: paths.failures,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
     });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }, { display: configWithCliArgs.display.mode, screen: configWithCliArgs.display.screen }, configWithCliArgs.browser.args));
+  }));
 
   logInfo(`done: ${stats.actions} action(s), ${stats.repeatIterations} repeat iteration(s), ${stats.foreachIterations} item(s)`, { event: EVENT.PLAY_COMPLETED });
   for (const f of stats.fallbacks) logWarn(`${f.path} ${f.message}`, { event: EVENT.STEP_FALLBACK, path: f.path });
@@ -612,7 +628,7 @@ function enumerateSitesForRun(sitesDir, tag) {
 // batch collapse onto that same one file, each site's write silently clobbering the
 // last. Each site keeps its own resolved output.path (its per-site default, or whatever
 // its own omnihop.config.json/flow.config set) instead.
-function playOptionsForRunAll(siteId, args) {
+function playOptionsForRunAll(siteId, args, security) {
   const browserArgs = [];
   if (args.disableDevShmUsage) browserArgs.push('--disable-dev-shm-usage');
   if (args.disableGpu) browserArgs.push('--disable-gpu');
@@ -620,12 +636,14 @@ function playOptionsForRunAll(siteId, args) {
 
   return {
     siteId,
+    security,
     sitesDir: args.sitesDir,
     headless: args.headless,
     times: args.times,
     display: args.display,
     screen: args.screen,
     browserArgs: browserArgs.length ? browserArgs : undefined,
+    useSavedProfile: args.useSavedProfile || undefined,
     logFormat: args.log,
   };
 }
@@ -656,6 +674,7 @@ async function runWithConcurrency(items, limit, worker) {
 // the per-step log lines play() itself emits), just enough to see WHY at a glance.
 function describeExitCode(exitCode) {
   switch (exitCode) {
+    case EXIT_CODE.SECURITY_BLOCKED: return 'security policy';
     case EXIT_CODE.DRIFT_BROKEN: return 'drift BROKEN';
     case EXIT_CODE.SELECTOR_UNRESOLVED: return 'selector unresolved';
     case EXIT_CODE.ASSERT_FAILED: return 'assertion failed';
@@ -672,13 +691,16 @@ function describeExitCode(exitCode) {
 // caught HERE, not just a non-zero exitCode in play()'s normal return. Both paths reduce
 // to the same { siteId, exitCode, ok, error } shape so the summary/aggregation logic
 // below doesn't need to know which one happened.
-async function runOneSiteForBatch(siteId, args) {
+async function runOneSiteForBatch(siteId, args, security) {
   try {
-    const result = await playSite(playOptionsForRunAll(siteId, args));
+    const result = await playSite(playOptionsForRunAll(siteId, args, security));
     const { exitCode, ok, reasons, rejectedPath, sidePath, timesNote } = result;
     return { siteId, exitCode, ok, error: null, reasons: sidePath ? [timesNote] : reasons, rowsPath: rejectedPath || sidePath };
   } catch (err) {
-    return { siteId, exitCode: 1, ok: false, error: err.message, reasons: [], rowsPath: err.rejectedPath };
+    const refused = err instanceof PolicyError;
+    const exitCode = refused ? EXIT_CODE.SECURITY_BLOCKED : 1;
+    const error = refused ? `security policy: ${err.message}` : err.message;
+    return { siteId, exitCode, ok: false, error, reasons: [], rowsPath: err.rejectedPath };
   }
 }
 
@@ -699,6 +721,8 @@ async function cmdRun(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
 
+  // Once for the whole batch: a bad policy file stops it before any site starts.
+  const security = securityFrom(args);
   const siteIds = enumerateSitesForRun(resolvedSitesDir, args.tag);
   const concurrency = Math.max(1, Number.isFinite(args.concurrency) ? args.concurrency : 1);
 
@@ -731,7 +755,7 @@ async function cmdRun(args) {
     );
   }
 
-  const results = await runWithConcurrency(siteIds, concurrency, (siteId) => runOneSiteForBatch(siteId, args));
+  const results = await runWithConcurrency(siteIds, concurrency, (siteId) => runOneSiteForBatch(siteId, args, security));
 
   let succeeded = 0;
   for (const r of results) {
@@ -808,14 +832,29 @@ function cmdValidate(args) {
     throw new Error(`No flow for "${args.id}" (expected ${path.relative(process.cwd(), flowPath)}). Record it first.`);
   }
   const flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'));
+  const security = securityFrom(args);
   const { errors, warnings } = validateFlow(flow);
+  // What play and verify refuse, so a flow with any of it is not valid.
+  const blocked = [];
+  try {
+    assertNoFlowSecurity(flow);
+  } catch (err) {
+    blocked.push(err.message);
+  }
+  const privileged = findPrivilegedFlowConfigKeys(flow.config);
+  if (privileged.length) blocked.push(privilegedFlowConfigMessage(privileged));
+  const found = inspectFlow(flow, { security });
+  blocked.push(...found.blocked);
+  errors.push(...blocked, ...found.malformed);
+  // Depends on the machine and the moment, not on the file.
+  if (found.missing.length) warnings.push(`not set here, needed to replay: ${found.missing.join(', ')}`);
 
   for (const w of warnings) logWarn(w);
   for (const e of errors) logError(e);
 
   if (errors.length) {
     logError(`${args.id}: ${errors.length} error(s)`);
-    process.exitCode = 1;
+    process.exitCode = blocked.length ? EXIT_CODE.SECURITY_BLOCKED : 1;
   } else {
     logInfo(`${args.id}: flow.json is structurally valid${warnings.length ? ` (${warnings.length} warning(s))` : ''}`);
   }
@@ -850,6 +889,10 @@ function buildExampleConfigWithComments() {
   "sitesDir": ${JSON.stringify(def.sitesDir)},
 
   "browser": {
+    // channel, executablePath, args and proxy are not accepted in this file, which may
+    // arrive with a shared flow: set them in ~/.omnihop/config.json, with REPLAYRIGHT_*
+    // environment variables, or on the command line where a flag exists.
+
     // Playwright browser channel ('chrome', 'msedge', ...). null = bundled Chromium,
     // which is what every recording so far was made against.
     "channel": ${JSON.stringify(def.browser.channel)},
@@ -858,6 +901,11 @@ function buildExampleConfigWithComments() {
     // Used for environment-specific additions like '--no-sandbox' in a container.
     // Arrays REPLACE across config layers rather than concatenating.
     "args": ${JSON.stringify(def.browser.args)},
+
+    // Path to another Chromium-based browser, e.g.
+    // "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser". null = bundled
+    // Chromium. Record and replay should use the same browser.
+    "executablePath": ${JSON.stringify(def.browser.executablePath)},
 
     // Viewport size: { width, height } or null to let Playwright pick its own default.
     "viewport": ${JSON.stringify(def.browser.viewport)},
@@ -885,16 +933,22 @@ function buildExampleConfigWithComments() {
   },
 
   "profile": {
-    // Recording profiles persist in os.tmpdir()/playright-profile-<id> so cookie banners
-    // and logins survive between sessions. false = throwaway profile dir per recording.
+    // Record, verify and play share one browser profile per site, in
+    // ~/.omnihop/profiles/<id>, so logins and cookie choices carry over.
+    // false = start every run with no saved state.
     "persist": ${JSON.stringify(def.profile.persist)},
 
-    // Wipe cookies/storage before and after recording, so the session starts and ends
-    // logged-out. OFF by default: on by default is fatal for any flow behind a login.
+    // Recording only: wipe cookies/storage before and after recording, so the session
+    // starts and ends logged-out. Replay never wipes. OFF by default.
     "clearTracking": ${JSON.stringify(def.profile.clearTracking)},
 
-    // Override the profile directory entirely. null = use the os.tmpdir() convention.
-    "dir": ${JSON.stringify(def.profile.dir)}
+    // Override the profile directory entirely. null = ~/.omnihop/profiles/<id>. Not
+    // accepted in this file: set it in ~/.omnihop/config.json.
+    "dir": ${JSON.stringify(def.profile.dir)},
+
+    // Replay flows that have no profileVersion with the saved profile. Not accepted in
+    // this file: set it in ~/.omnihop/config.json.
+    "reuseForUnstamped": ${JSON.stringify(def.profile.reuseForUnstamped)}
   },
 
   "timeouts": {
@@ -963,21 +1017,48 @@ function buildExampleConfigWithComments() {
 `;
 }
 
+// `--headless` and `--requires-headed` take an optional value, which parseArgs cannot
+// express: spell out the value so a bare flag means true wherever it appears. A value that
+// is neither true nor false is refused rather than guessed at.
+const OPTIONAL_BOOLEAN_FLAGS = new Set(['--headless', '--requires-headed']);
+
+function expandBooleanFlags(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, ...inline] = argv[i].split('=');
+    if (!OPTIONAL_BOOLEAN_FLAGS.has(flag)) {
+      out.push(argv[i]);
+      continue;
+    }
+    let value = 'true';
+    if (inline.length) value = inline.join('=');
+    else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('-')) value = argv[++i];
+    const normalized = value.toLowerCase();
+    if (normalized !== 'true' && normalized !== 'false') {
+      throw new Error(`${flag} takes true or false, got ${JSON.stringify(value)}`);
+    }
+    out.push(`${flag}=${normalized}`);
+  }
+  return out;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const command = argv[0] && !argv[0].startsWith('--') ? argv[0] : null;
 
   const { values } = parseArgs({
-    args: command ? argv.slice(1) : argv,
+    args: expandBooleanFlags(command ? argv.slice(1) : argv),
     options: {
       id: { type: 'string' },
       url: { type: 'string' },
       headless: { type: 'string' },
       'requires-headed': { type: 'string' },
       'clear-tracking': { type: 'boolean' },
+      'use-saved-profile': { type: 'boolean' },
       times: { type: 'string' },
       out: { type: 'string' },
       'sites-dir': { type: 'string' },
+      security: { type: 'string' },
       display: { type: 'string' },
       screen: { type: 'string' },
       'disable-dev-shm-usage': { type: 'boolean' },
@@ -1010,15 +1091,18 @@ async function main() {
     id: values.id,
     url: values.url,
     // `--headless` alone means true; `--headless=false` means false; absent means "let
-    // the command decide". Bare `--headless false` also works via parseArgs.
+    // the command decide". `--headless false` also works (see expandBooleanFlags).
     headless: values.headless === undefined ? undefined : values.headless !== 'false',
     // Same shape as `headless` - explicit override, skipping the automatic probe entirely
     // when set (record/verify only; play/emit/list ignore it).
     requiresHeaded: values['requires-headed'] === undefined ? undefined : values['requires-headed'] !== 'false',
     clearTracking: values['clear-tracking'] ?? false,
+    useSavedProfile: values['use-saved-profile'] ?? false,
     times: values.times ? Number(values.times) : undefined,
     out: values.out,
     sitesDir: values['sites-dir'],
+    // The approvals file; an empty value is refused rather than ignored.
+    security: values.security,
     // Passed straight through to ensureDisplay() as { mode, screen }; undefined means
     // "use its defaults" ('auto' mode, 1920x1080x24 screen).
     display: values.display,
@@ -1071,5 +1155,5 @@ main().catch((err) => {
   if (err.rejectedPath) {
     logError(`rows collected before the failure are in ${path.relative(process.cwd(), err.rejectedPath)}; the real output was left untouched`);
   }
-  process.exit(1);
+  process.exit(err instanceof PolicyError ? EXIT_CODE.SECURITY_BLOCKED : 1);
 });

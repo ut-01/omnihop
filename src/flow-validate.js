@@ -29,7 +29,7 @@ function checkDuration(value, label, errors, { positive = false } = {}) {
 const COMMON_KEYS = ['kind', 'timeoutMs', 'pauseMs', 'waitFor', 'comment', 'note', 'description'];
 const TARGET_KEYS = ['scope', 'selectors', 'relativeSelectors', 'ariaSnapshot'];
 const STEP_KEYS = {
-  action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList'],
+  action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList', 'optional'],
   extract: [...TARGET_KEYS, 'key', 'optional'],
   assert: [...TARGET_KEYS, 'check', 'message'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
@@ -70,7 +70,7 @@ function validateStepKeys(step, stepPath, errors) {
     checkDuration(step.timeoutMs, `${stepPath}: timeoutMs`, errors, { positive: true });
   }
   checkDuration(step.pauseMs, `${stepPath}: pauseMs`, errors);
-  for (const [kind, flag] of [['extract', 'optional'], ['repeat', 'allowNoopAdvance']]) {
+  for (const [kind, flag] of [['action', 'optional'], ['extract', 'optional'], ['repeat', 'allowNoopAdvance']]) {
     if (step.kind === kind && step[flag] !== undefined && typeof step[flag] !== 'boolean') {
       errors.push(`${stepPath}: ${flag} must be a boolean, got ${JSON.stringify(step[flag])}`);
     }
@@ -125,6 +125,11 @@ function validateSteps(steps, { path: pathPrefix, insideForeach }, errors, warni
       const action = step.action || {};
       if (!KNOWN_ACTION_NAMES.has(action.name)) {
         errors.push(`${stepPath}: unknown action name ${JSON.stringify(action.name)}`);
+      }
+      if (step.optional === true) {
+        const cause = ['opensDetail', 'returnsToList'].find((flag) => step[flag])
+          || (PAGE_LEVEL_ACTIONS.has(action.name) && `a "${action.name}" action`);
+        if (cause) warnings.push(`${stepPath}: "optional" is ignored on a step with ${cause}`);
       }
       if (!PAGE_LEVEL_ACTIONS.has(action.name)) {
         const selectors = step.scope === 'item' ? step.relativeSelectors : step.selectors;
