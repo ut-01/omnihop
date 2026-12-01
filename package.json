@@ -14,7 +14,7 @@
     "emit": "node src/cli.js emit",
     "list": "node src/cli.js list",
     "run": "node src/cli.js run",
-    "test": "node --require ./test/helpers/temp-home.js --test \"test/**/*.test.js\""
+    "test": "node --require ./test/helpers/temp-home.js --require ./test/helpers/use-brave.js --test \"test/**/*.test.js\""
   },
   "dependencies": {
     "playwright": "^1.62.1"

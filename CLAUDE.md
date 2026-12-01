@@ -390,3 +390,11 @@ records should require it, or a helper that does.
   shortcuts) — delete it from `flow.json` by hand.
 - Never hand-write selectors during recording; everything must come from clicks so that
   Playwright's generator remains the source.
+
+## Browser for tests
+
+Use Brave, never Google Chrome and never Playwright's bundled "Google Chrome for Testing".
+`npm test` preloads `test/helpers/use-brave.js`, which points every Playwright launch at Brave
+when it is installed. Run single test files or ad-hoc scripts the same way:
+`NODE_OPTIONS="--require $PWD/test/helpers/use-brave.js" node <script>`.
+Running `node --test` without that preload opens the bundled browser.
