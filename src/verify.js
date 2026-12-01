@@ -84,7 +84,7 @@ function auditShape(flow) {
         if (!step.relativeSelectors?.length) problems.push(`${at}: extract "${step.key}" has no selector candidates`);
       } else if (step.kind === 'assert') {
         const list = step.scope === 'item' ? step.relativeSelectors : step.selectors;
-        if (step.check?.type !== 'url' && !list?.length) problems.push(`${at}: assert has no selector candidates`);
+        if (!['url', 'field'].includes(step.check?.type) && !list?.length) problems.push(`${at}: assert has no selector candidates`);
         if (!step.check?.type) problems.push(`${at}: assert step is missing "check"`);
       }
     });

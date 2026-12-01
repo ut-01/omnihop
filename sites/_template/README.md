@@ -490,6 +490,10 @@ such a click never ran.
 
 ### Your own code: `call`
 
+The toolbar's **Function** button adds a `call` step by name (once per item while **For each
+item** is on). `record --handlers=<file>` offers the names in that file, and runs them in
+the check that follows recording.
+
 `handler` is a name. The function comes only from `--handlers=<file>` (a CommonJS module,
 `module.exports = { name: async (ctx, args) => {} }`) or the library option
 `handlers: { name: fn }`. Nothing in `flow.json`, `omnihop.config.json`, the environment or
@@ -535,8 +539,8 @@ failed, separate from `11` (an action's own selector vanished - the site changed
 (drift). This is the way to tell "the site rendered fine but the data looks wrong" apart
 from "the site changed" in a scheduled job.
 
-`assert` steps can be added at record time via the overlay's **A** button (pick a target,
-then choose the check from the dropdown - "found"/"not found"/"multiple found" are just
+`assert` steps can be added at record time with the toolbar's **Check** button (choose the
+check, then pick a target - "Element is there"/"is not there"/"More than one" are
 friendlier names for `count` `gte 1`/`eq 0`/`gt 1`), or hand-authored directly into
 `flow.json` the same way a `fill` step's secret placeholder is hand-edited in - both
 produce the identical step shape. A `count` check is intentionally limited to a single
@@ -545,6 +549,25 @@ of the check (e.g. asserting a banner is gone) - `candidates.resolve()`'s fallba
 treats a zero-match candidate as something to fall back past, which would be wrong here.
 `omnihop validate` checks an `assert` step's shape the same way it checks the other
 other kinds.
+
+**Checks on every item.** An element picked inside the current item while **For each item**
+is on is checked on each item (`"scope": "item"`). "A saved field of this item" checks a
+value instead, and needs no element:
+
+```jsonc
+{ "kind": "assert", "scope": "item",
+  "check": { "type": "field", "field": "Price", "op": "gt", "value": "0" },
+  "onFail": "skip",          // "fail" (default) | "warn" | "skip": leave the item out
+  "call": "notify" }         // optional: a --handlers function to run when it fails
+```
+
+`op` is `not-empty`, `number`, `gt`, `gte`, `lt`, `lte`, `eq`, `contains` or `matches` (a
+pattern, tried on the first 2000 characters). Numbers may carry commas, a currency sign or
+`%`, with a point for decimals; text with words in it is not a number.
+
+`onFail` applies to any `assert` (`skip` only inside a `foreach`). A `warn` or `skip` leaves
+the run passing; each is listed as a `check-failed` or `row-skipped` warning. A function
+named by `call` gets the item's fields and `args.failure`, before `onFail` is applied.
 
 Every `assert` outcome (pass or fail) is reported through two channels, so "run custom
 code when an assert completes" never means embedding a sandboxed `eval` in the

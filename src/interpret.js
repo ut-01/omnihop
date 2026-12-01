@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const candidates = require('./candidates');
 const waits = require('./waits');
+const { fieldProblem } = require('./checks');
 const { stepKeyErrors } = require('./flow-validate');
 const { openBrowser, SAVED_PROFILE_HINT } = require('./browser');
 const {
@@ -108,6 +109,8 @@ function newStats() {
     // Per list a repeat pages through: how many rows each page gave. See quality.js.
     // No prototype, as for conditionalFields below.
     pageRows: Object.create(null),
+    // Items a failed check left out (onFail: "skip").
+    skippedRows: 0,
     // Files the pages handed over, as { name, path, bytes }.
     downloads: [],
     // Per field extracted inside an if branch: see quality.js#buildProfile.
@@ -923,12 +926,34 @@ function compareCount(actual, op, expected) {
   }
 }
 
+// What a failed check asked for: call a function, then fail (the default), only warn, or
+// leave the item out of the output.
+async function checkFailed(step, ctx, err) {
+  if (step.call) {
+    await runCall({
+      kind: 'call', handler: step.call, scope: step.scope, args: { check: step.check, failure: err.message },
+    }, ctx);
+  }
+  const message = err.message.split('\n')[0];
+  if (step.onFail === 'warn') {
+    ctx.stats.actions += 1;
+    note(ctx, 'warnings', { type: 'check-failed', message });
+    return;
+  }
+  if (step.onFail === 'skip') {
+    note(ctx, 'warnings', { type: 'row-skipped', message: `item left out: ${message}` });
+    throw Object.assign(err, { skipRow: true });
+  }
+  throw err;
+}
+
 async function runAssert(step, ctx) {
   const check = step.check || {};
   const label = step.message || `assert ${check.type}`;
   const scopeName = step.scope || 'page';
   const isItemScoped = scopeName === 'item';
-  if (isItemScoped && !ctx.item) {
+  // A check on a saved value looks at the row being built, not at the page.
+  if (isItemScoped && !ctx.item && check.type !== 'field') {
     throw malformed('step is item-scoped but is not inside a foreach (malformed flow)');
   }
 
@@ -955,7 +980,10 @@ async function runAssert(step, ctx) {
   // that matters for reporting is the same `code` cli.js's exit-code check already keys
   // off, not identity.
   try {
-    if (check.type === 'url') {
+    if (check.type === 'field') {
+      const problem = fieldProblem(check, ctx.record);
+      if (problem) throw new AssertionError(`${label}: ${problem}`);
+    } else if (check.type === 'url') {
       const url = actingPage.url();
       const ok = check.op === 'equals' ? url === check.value : url.includes(check.value);
       if (!ok) {
@@ -1019,6 +1047,8 @@ async function runAssert(step, ctx) {
     if (err.code === 'ASSERT_FAILED') {
       logWarn(`${ctx.path}: ${err.message}`, { event: EVENT.ASSERT_FAILED, path: ctx.path, checkType: check.type });
       report(false, err.message);
+      await checkFailed(step, ctx, err);
+      return;
     }
     throw err;
   }
@@ -1398,11 +1428,17 @@ function emitRow(ctx, iterCtx, branchKeys) {
 }
 
 // A row of a copied list (list-reader.js): what runExtract records, from the copy.
-function readCopiedRow(steps, row, iterCtx) {
-  steps.forEach((step, j) => {
+async function readCopiedRow(steps, row, iterCtx) {
+  // The capture holds the fields in the order of the extract steps.
+  let field = 0;
+  for (const [j, step] of steps.entries()) {
     const ctx = { ...iterCtx, path: `${iterCtx.path}${j}:` };
+    if (step.kind === 'assert') {
+      await runAssert(step, ctx);
+      continue;
+    }
     const selectors = selectorsOf(step);
-    const cell = readCell(row.cells[j], selectors);
+    const cell = readCell(row.cells[field++], selectors);
     ctx.record[step.key] = cell ? cell.text : null;
     if (!cell) {
       ctx.reads[step.key] = { unresolved: true };
@@ -1412,7 +1448,7 @@ function readCopiedRow(steps, row, iterCtx) {
           + `${selectors.map((s) => JSON.stringify(s)).join(', ')} matched)`,
       });
       ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, status: 'null' });
-      return;
+      continue;
     }
     const { selector, candidateIndex } = cell;
     if (candidateIndex > 0) {
@@ -1428,15 +1464,18 @@ function readCopiedRow(steps, row, iterCtx) {
     };
     ctx.stats.actions += 1;
     ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, selector, candidateIndex, status: 'ok' });
-  });
+  }
 }
 
-// Only steps that read can be answered from one capture: a click needs the live row.
-const readsOnly = (steps) => !!steps?.length
-  && steps.every((step) => step.kind === 'extract' && !step.waitFor && !step.pauseMs);
+// Only steps that read can be answered from one capture: a click needs the live row. A
+// check on a saved value reads nothing from the page.
+const isValueCheck = (step) => step.kind === 'assert' && step.check?.type === 'field' && !step.call;
+const readsOnly = (steps) => !!steps?.some((step) => step.kind === 'extract')
+  && steps.every((step) => (step.kind === 'extract' || isValueCheck(step)) && !step.waitFor && !step.pauseMs);
 
 // Does this step look at the current row?
-const needsRow = (step) => step.kind === 'extract' || step.scope === 'item' || !!step.condition?.relativeSelectors;
+const needsRow = (step) => step.kind === 'extract' || (step.scope === 'item' && step.check?.type !== 'field')
+  || !!step.condition?.relativeSelectors;
 
 // How many rows each page of a paged list gave. A list that adds to itself ("Load More")
 // has no pages to compare, and one marked "shortPages": "allow" is not compared.
@@ -1590,9 +1629,21 @@ async function runForeach(step, ctx) {
 
     if (copied) {
       prepareRow(iterCtx, fieldKeys);
-      readCopiedRow(step.body, first.rows[i], iterCtx);
-      ctx.stats.foreachIterations += 1;
-      emitRow(ctx, iterCtx, branchKeys);
+      let skip = false;
+      try {
+        await readCopiedRow(step.body, first.rows[i], iterCtx);
+        ctx.stats.foreachIterations += 1;
+      } catch (err) {
+        if (isFatal(err)) throw err;
+        skip = !!err.skipRow;
+        if (skip) ctx.stats.foreachIterations += 1;
+        else {
+          recordStepError(iterCtx, err);
+          await handleError(iterCtx, err, `foreach-${i}`);
+        }
+      }
+      if (skip) ctx.stats.skippedRows += 1;
+      else emitRow(ctx, iterCtx, branchKeys);
       continue;
     }
 
@@ -1605,6 +1656,7 @@ async function runForeach(step, ctx) {
     prepareRow(iterCtx, fieldKeys);
 
     let reset = false;
+    let skip = false;
     try {
       await runSteps(step.body, iterCtx);
       ctx.stats.foreachIterations += 1;
@@ -1612,15 +1664,20 @@ async function runForeach(step, ctx) {
       if (isFatal(err)) throw err;
       // A step in the body navigated and came back to a list that started over.
       reset = err.code === 'LIST_RESET';
-      recordStepError(iterCtx, err);
-      await handleError(iterCtx, err, `foreach-${i}`);
+      skip = !!err.skipRow;
+      if (skip) ctx.stats.foreachIterations += 1;
+      else {
+        recordStepError(iterCtx, err);
+        await handleError(iterCtx, err, `foreach-${i}`);
+      }
     } finally {
       // Even on failure: never leave a detail tab open, or a 20-item run ends with 20
       // orphaned tabs and the memory to match.
       if (iterCtx.detailRef.ownTab) {
         await iterCtx.detailRef.page.close().catch(() => {});
       }
-      emitRow(ctx, iterCtx, branchKeys);
+      if (skip) ctx.stats.skippedRows += 1;
+      else emitRow(ctx, iterCtx, branchKeys);
     }
     if (reset) break;
   }

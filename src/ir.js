@@ -158,6 +158,11 @@ function attachWait(stack, { payload, cancelled }, warnings) {
 // see overlay.js's assertCaptureBtn), so buildAssertStep below only attaches
 // `selectors` for every other check type.
 function buildAssertCheck(payload) {
+  if (payload.checkType === 'field') {
+    return {
+      type: 'field', field: payload.field, op: payload.op, ...(payload.value !== undefined && { value: payload.value }),
+    };
+  }
   if (payload.checkType === 'count') return { type: 'count', op: payload.op, count: payload.count };
   if (payload.checkType === 'url') return { type: 'url', op: payload.op, value: payload.value };
   if (payload.checkType === 'attribute') return { type: 'attribute', attribute: payload.attribute, value: payload.value };
@@ -366,6 +371,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const assertPicks = pickQueue(overlayEvents, 'assert');
   const waitPicks = pickQueue(overlayEvents, 'wait');
   const scrollPicks = pickQueue(overlayEvents, 'scroll');
+  const callPicks = pickQueue(overlayEvents, 'call');
   // "At least N items", pressed before the list it is about.
   let nextMinCount;
 
@@ -510,19 +516,30 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         }
         // A `url` check has nothing to pick (see splitAssertEvents/buildAssertCheck) -
         // every other check type needs at least one selector candidate to be useful.
-        if (payload.checkType !== 'url' && !(payload.selectors || []).length) {
+        const needsElement = payload.checkType !== 'url' && payload.checkType !== 'field';
+        if (needsElement && !(payload.selectors || []).length) {
           warnings.push({
             type: 'assert-unaddressable',
             message: 'the element picked for "Check" cannot be found reliably; skipped',
           });
           continue;
         }
-        // Page-scoped regardless of what block happens to be open (root/repeat/
-        // foreach) - the "A" button offers no item-scope pick today (see CLAUDE.md),
-        // so this always nests as a page-scoped step wherever it was pressed, the
-        // same way any other page-scoped action recorded mid-foreach already does.
+        const list = stack.findLast((block) => block.kind === 'foreach');
+        if (payload.checkType === 'field' && !list) {
+          warnings.push({ type: 'check-outside-foreach', message: 'a check on a saved field was added while "For each item" was off; skipped' });
+          continue;
+        }
         const step = { kind: 'assert', scope: 'page', check: buildAssertCheck(payload) };
-        if (payload.checkType !== 'url') step.selectors = payload.selectors;
+        if (payload.checkType === 'field') {
+          step.scope = 'item';
+        } else if (list && payload.rel?.length) {
+          // Picked inside the item: checked on every item.
+          step.scope = 'item';
+          // A count is of one selector.
+          step.relativeSelectors = payload.checkType === 'count' ? payload.rel.slice(0, 1) : payload.rel;
+        } else if (needsElement) step.selectors = payload.selectors;
+        if (payload.onFail === 'warn' || (payload.onFail === 'skip' && list)) step.onFail = payload.onFail;
+        if (payload.call) step.call = payload.call;
         top().body.push(step);
         continue;
       }
@@ -538,6 +555,15 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
           if (list) list.__minCount = payload.count;
           else nextMinCount = payload.count;
         } else attachWait(stack, pick, warnings);
+        continue;
+      }
+
+      if (marker.kind === 'call' && marker.phase === 'pick') {
+        const { payload } = callPicks.next();
+        if (payload?.handler) {
+          const inItem = stack.some((block) => block.kind === 'foreach');
+          top().body.push({ kind: 'call', scope: inItem ? 'item' : 'page', handler: payload.handler });
+        }
         continue;
       }
 

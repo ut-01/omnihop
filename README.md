@@ -432,6 +432,26 @@ a set time, or "at least N items", which fails the run if they never arrive. A d
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
 up to three times, with a `page-retry` warning.
 
+## Checking data and calling your code
+
+- **Check** makes a replay fail when the page, or a saved value, is not as expected. While
+  **For each item** is on, it applies to every item: pick an element inside the item, or
+  choose "A saved field of this item" (is not empty, is a number, more than, matches...).
+  "If it fails" can also be **only warn** or **leave this item out**.
+- **Function** calls your own function at that point, and a check can call one when it
+  fails. Only the name is saved in the flow; the code comes from `--handlers=<file>`:
+
+```js
+module.exports = {
+  notify: async (ctx, args) => console.log(ctx.fields, args.failure),
+};
+```
+
+```bash
+omnihop record --id=shop --url="<url>" --handlers=my-functions.js
+omnihop play --id=shop --handlers=my-functions.js
+```
+
 ## Output files
 
 By default, data goes to `sites/<id>/output.csv`. Nothing is written if the flow saves no

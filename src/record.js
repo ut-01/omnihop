@@ -141,6 +141,8 @@ async function recordSite({
   sitesDir = path.join(REPO_ROOT, 'sites'),
   // The approvals (policy.js), already loaded; only a file: start URL needs one here.
   security,
+  // Names of the functions given with --handlers, offered by the toolbar.
+  handlerNames,
 }) {
   // Refused before anything is created or opened. Where the person goes afterwards is
   // theirs to choose.
@@ -187,7 +189,7 @@ async function recordSite({
     });
     try {
       return await recordSession({
-        siteId, url, drive, security, context: session.context, paths, profileDir: session.profileDir,
+        siteId, url, drive, security, context: session.context, paths, profileDir: session.profileDir, handlerNames,
       });
     } finally {
       // Also wipes the profile again when clearTracking asked for it.
@@ -245,12 +247,16 @@ function saveRecording(flow, flowPath) {
   return true;
 }
 
-async function recordSession({ siteId, url, drive, security, context, paths, profileDir }) {
+async function recordSession({
+  siteId, url, drive, security, context, paths, profileDir, handlerNames,
+}) {
   const savedProfile = !!profileDir;
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
-  const markerState = { rOpen: false, fOpen: false, position: null, orientation: null };
+  const markerState = {
+    rOpen: false, fOpen: false, position: null, orientation: null, handlers: handlerNames?.length ? handlerNames : null,
+  };
   let viewport = null;
 
   await context.exposeBinding('__pwEvent', (_source, payload) => {
@@ -334,7 +340,8 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
       // skip restore() entirely unless R or F is open - would silently drop a
       // dragged/repositioned toolbar back to its CSS defaults on every nav. Only
       // truly skip when there is nothing at all to restore.
-      if (!markerState.rOpen && !markerState.fOpen && !markerState.position && !markerState.orientation) return;
+      if (!markerState.rOpen && !markerState.fOpen && !markerState.position && !markerState.orientation
+        && !markerState.handlers) return;
       page.evaluate((state) => window.__playright?.restore(state), { ...markerState }).catch(() => {});
     });
   };

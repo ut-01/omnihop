@@ -29,6 +29,8 @@ function referencedHandlers(steps) {
   const names = new Set();
   walkSteps(steps, (step) => {
     if (step.kind === 'call' && typeof step.handler === 'string') names.add(step.handler);
+    // A check may call one when it fails.
+    if (step.kind === 'assert' && typeof step.call === 'string') names.add(step.call);
   });
   return [...names];
 }

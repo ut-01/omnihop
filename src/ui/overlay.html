@@ -64,6 +64,10 @@
     <span class="pr-btn-icon" aria-hidden="true">&#8693;</span>
     <span class="pr-btn-label">Scroll</span>
   </button>
+  <button type="button" class="pr-btn pr-btn--c" data-pr="c-btn">
+    <span class="pr-btn-icon" aria-hidden="true">&#402;</span>
+    <span class="pr-btn-label">Function</span>
+  </button>
   <button type="button" class="pr-btn pr-btn--settings" data-pr="settings-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#9881;</span>
   </button>
@@ -101,9 +105,32 @@
     <option value="attribute">Attribute is…</option>
     <option value="url-contains">URL contains…</option>
     <option value="url-equals">URL is exactly…</option>
+    <option value="field" disabled>A saved field of this item…</option>
+  </select>
+  <input type="text" class="pr-field" data-pr="assert-field" placeholder="Which saved field?" list="pr-fields-list" hidden autocomplete="off" />
+  <datalist id="pr-fields-list" data-pr="fields-list"></datalist>
+  <select class="pr-field pr-field--a" data-pr="assert-op" hidden>
+    <option value="not-empty">is not empty</option>
+    <option value="number">is a number</option>
+    <option value="gt">is more than…</option>
+    <option value="gte">is at least…</option>
+    <option value="lt">is less than…</option>
+    <option value="lte">is at most…</option>
+    <option value="eq">is exactly…</option>
+    <option value="contains">contains…</option>
+    <option value="matches">matches the pattern…</option>
   </select>
   <input type="text" class="pr-field" data-pr="assert-attr" placeholder="Attribute name" hidden autocomplete="off" />
   <input type="text" class="pr-field" data-pr="assert-value" placeholder="Expected value" hidden autocomplete="off" />
+  <label class="pr-wait-timeout">
+    <span>If it fails</span>
+    <select class="pr-field pr-field--a" data-pr="assert-fail">
+      <option value="fail">fail the run</option>
+      <option value="warn">only warn</option>
+      <option value="skip" disabled>leave this item out</option>
+    </select>
+  </label>
+  <input type="text" class="pr-field" data-pr="assert-call" placeholder="Also call function (optional)" list="pr-handlers-list" autocomplete="off" />
   <button type="button" class="pr-pill pr-pill--a" data-pr="assert-pick-btn" aria-label="playright:assert:pick" disabled>Pick element</button>
   <button type="button" class="pr-pill pr-pill--a" data-pr="assert-capture-btn" aria-label="playright:assert:pick" hidden>Use this URL</button>
 </div>
@@ -121,7 +148,7 @@
     <option value="visible">an element to appear</option>
     <option value="hidden">an element to disappear</option>
     <option value="pause">a set time</option>
-    <option value="count">the next list to have at least…</option>
+    <option value="count">enough list items</option>
   </select>
   <label class="pr-wait-timeout" data-pr="wait-amount-row" hidden>
     <span data-pr="wait-amount-label">Seconds</span>
@@ -132,6 +159,17 @@
     <input type="number" class="pr-field pr-field--w" data-pr="wait-timeout" value="30" min="0.1" max="600" step="any" autocomplete="off" />
   </label>
   <button type="button" class="pr-pill pr-pill--w" data-pr="wait-pick-btn" aria-label="playright:wait:pick">Pick element</button>
+</div>
+
+<!--
+  Function panel: a `call` step. Only the name is recorded; the code comes from
+  `--handlers`, never from the flow.
+-->
+<div class="pr-panel pr-call" data-pr="call" hidden>
+  <div class="pr-panel-label">Call your function (from --handlers)</div>
+  <input type="text" class="pr-field pr-field--c" data-pr="call-name" placeholder="Function name" list="pr-handlers-list" autocomplete="off" />
+  <datalist id="pr-handlers-list" data-pr="handlers-list"></datalist>
+  <button type="button" class="pr-pill pr-pill--c" data-pr="call-add-btn" aria-label="playright:call:pick" disabled>Add call</button>
 </div>
 
 <!--

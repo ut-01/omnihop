@@ -50,6 +50,8 @@
   --pr-accent-a-tint: rgba(52, 199, 89, .12);
   --pr-accent-w: #ff9f0a;
   --pr-accent-w-tint: rgba(255, 159, 10, .12);
+  --pr-accent-c: #ff6482;
+  --pr-accent-c-tint: rgba(255, 100, 130, .12);
   --pr-accent-s: #64d2ff;
   --pr-accent-s-tint: rgba(100, 210, 255, .12);
 
@@ -270,6 +272,11 @@
   --pr-accent-tint: var(--pr-accent-w-tint);
 }
 
+.pr-btn--c {
+  --pr-accent: var(--pr-accent-c);
+  --pr-accent-tint: var(--pr-accent-c-tint);
+}
+
 .pr-btn--s {
   --pr-accent: var(--pr-accent-s);
   --pr-accent-tint: var(--pr-accent-s-tint);
@@ -357,6 +364,7 @@
 .pr-pill--f { --pr-accent: var(--pr-accent-f); --pr-accent-tint: var(--pr-accent-f-tint); }
 .pr-pill--a { --pr-accent: var(--pr-accent-a); --pr-accent-tint: var(--pr-accent-a-tint); }
 .pr-pill--w { --pr-accent: var(--pr-accent-w); --pr-accent-tint: var(--pr-accent-w-tint); }
+.pr-pill--c { --pr-accent: var(--pr-accent-c); --pr-accent-tint: var(--pr-accent-c-tint); }
 .pr-pill--s { --pr-accent: var(--pr-accent-s); --pr-accent-tint: var(--pr-accent-s-tint); }
 
 .pr-pill:hover {
@@ -417,6 +425,10 @@
   --pr-field-accent: var(--pr-accent-w);
 }
 
+.pr-field--c {
+  --pr-field-accent: var(--pr-accent-c);
+}
+
 .pr-field--s {
   --pr-field-accent: var(--pr-accent-s);
 }
@@ -467,6 +479,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.pr-field[hidden] {
+  display: none;
 }
 
 .pr-wait-timeout[hidden] {

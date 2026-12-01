@@ -6,6 +6,7 @@
 // mistake anyway, not fatal), an empty selector array masquerading as "no selectors
 // needed", or a repeat/foreach with nothing in its body.
 const { WAIT_FOR_STATES, CONDITION_TYPES, MAX_IF_DEPTH } = require('./constants');
+const { fieldCheckErrors } = require('./checks');
 const { childLists } = require('./steps');
 
 const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert', 'if', 'call', 'wait', 'scroll']);
@@ -13,7 +14,8 @@ const SCROLL_TARGETS = ['top', 'bottom', 'element'];
 const SCOPES = ['page', 'item', 'detail'];
 const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate', 'goBack']);
 const KNOWN_ACTION_NAMES = new Set(['click', 'check', 'uncheck', 'fill', 'press', 'select', 'hover', ...PAGE_LEVEL_ACTIONS]);
-const KNOWN_ASSERT_CHECK_TYPES = new Set(['text-equals', 'text-contains', 'count', 'attribute', 'url']);
+const KNOWN_ASSERT_CHECK_TYPES = new Set(['text-equals', 'text-contains', 'count', 'attribute', 'url', 'field']);
+const ON_FAIL = ['fail', 'warn', 'skip'];
 
 function isNonEmptyArray(value) {
   return Array.isArray(value) && value.length > 0;
@@ -34,7 +36,7 @@ const TARGET_KEYS = ['scope', 'selectors', 'relativeSelectors', 'ariaSnapshot'];
 const STEP_KEYS = {
   action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList', 'optional', 'opensTab', 'download', 'dialogs'],
   extract: [...TARGET_KEYS, 'key', 'optional'],
-  assert: [...TARGET_KEYS, 'check', 'message'],
+  assert: [...TARGET_KEYS, 'check', 'message', 'onFail', 'call'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
   foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'statedCount', 'scroll', 'shortPages', 'minCount', 'body'],
   if: ['scope', 'condition', 'then', 'else', 'expect'],
@@ -163,6 +165,17 @@ function validateStepKeys(step, stepPath, errors) {
     errors.push(`${stepPath}: unknown scope ${JSON.stringify(step.scope)} (expected ${SCOPES.join(', ')})`);
   }
   if (step.kind === 'if') validateIf(step, stepPath, errors);
+  if (step.kind === 'assert') {
+    if (step.onFail !== undefined && !ON_FAIL.includes(step.onFail)) {
+      errors.push(`${stepPath}: onFail must be one of ${ON_FAIL.join(', ')}`);
+    }
+    if (step.call !== undefined && !(typeof step.call === 'string' && step.call)) {
+      errors.push(`${stepPath}: call must be the name of a handler`);
+    }
+    if (step.check?.type === 'field') {
+      errors.push(...fieldCheckErrors(step.check).map((problem) => `${stepPath}: field check ${problem}`));
+    }
+  }
   if (step.kind === 'wait' && !(Number.isFinite(step.ms) && step.ms > 0)) {
     errors.push(`${stepPath}: wait needs "ms", a number of milliseconds above 0`);
   }
@@ -275,9 +288,14 @@ function validateSteps(steps, { path: pathPrefix, insideForeach, ifDepth = 0 }, 
 
     if (step.kind === 'assert') {
       const check = step.check || {};
+      if (!insideForeach && (check.type === 'field' || step.onFail === 'skip')) {
+        errors.push(`${stepPath}: ${check.type === 'field' ? 'a field check' : 'onFail "skip"'} only works inside a foreach`);
+      }
       const selectors = step.scope === 'item' ? step.relativeSelectors : step.selectors;
       if (!KNOWN_ASSERT_CHECK_TYPES.has(check.type)) {
         errors.push(`${stepPath}: unknown assert check type ${JSON.stringify(check.type)}`);
+      } else if (check.type === 'field') {
+        // Its shape is checked with the step's keys; it reads the item's saved values.
       } else if (check.type === 'url') {
         if (check.value === undefined) errors.push(`${stepPath}: assert step's check needs a "value"`);
       } else if (check.type === 'count') {

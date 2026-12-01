@@ -123,7 +123,7 @@ Options:
                                  ~/.omnihop/security.json; without one, no secret is typed
                                  and no file: page is opened. Never read from flow.json or
                                  omnihop.config.json.
-  --handlers <file>              play/verify/run. A CommonJS file exporting the functions
+  --handlers <file>              record/play/verify/run. A CommonJS file exporting the functions
                                  that "call" steps name: module.exports = { name: async
                                  (ctx, args) => {} }. It is code and runs with your full
                                  user permissions. Never read from flow.json, a config
@@ -272,6 +272,8 @@ async function cmdRecord(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
   const security = securityFrom(args);
+  // Loaded first: a mistake in the file should not cost a recording.
+  const handlerOptions = handlerOptionsFrom(args);
   // recordSite() checks this too; here it comes before any display is started.
   assertNavigationAllowed(args.url, { security, startUrl: true });
 
@@ -294,6 +296,7 @@ async function cmdRecord(args) {
       browser: config.browser,
       sitesDir: resolvedSitesDir,
       security,
+      handlerNames: handlerOptions.handlers && Object.keys(handlerOptions.handlers),
     });
     if (!flow.steps.length) {
       process.exitCode = 1;
@@ -303,7 +306,7 @@ async function cmdRecord(args) {
 
     const emitted = path.join(paths.dir, 'flow.js');
     try {
-      assertPreflight(flow, { security });
+      assertPreflight(flow, { security, ...handlerOptions });
     } catch (err) {
       // The recording is kept, marked as never having passed.
       flow.verified = false;
@@ -322,6 +325,7 @@ async function cmdRecord(args) {
       quality: config.quality,
       security,
       ...runFlowOptionsFrom(config),
+      ...handlerOptions,
       ...selfVerifyLaunch({ siteId: args.id, savedProfile, snapshotDir: snapshot.dir }),
     });
 

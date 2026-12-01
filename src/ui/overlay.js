@@ -89,6 +89,7 @@ function installOverlay(config, html, css) {
   const aBtn = shadow.querySelector('[data-pr="a-btn"]');
   const wBtn = shadow.querySelector('[data-pr="w-btn"]');
   const sBtn = shadow.querySelector('[data-pr="s-btn"]');
+  const cBtn = shadow.querySelector('[data-pr="c-btn"]');
   const settingsBtn = shadow.querySelector('[data-pr="settings-btn"]');
   const extras = shadow.querySelector('[data-pr="extras"]');
 
@@ -107,6 +108,8 @@ function installOverlay(config, html, css) {
   aBtn.setAttribute('aria-label', PREFIX + 'ui:assert-toggle');
   wBtn.setAttribute('aria-label', PREFIX + 'ui:wait-toggle');
   sBtn.setAttribute('aria-label', PREFIX + 'ui:scroll-toggle');
+  cBtn.setAttribute('aria-label', PREFIX + 'ui:call-toggle');
+  cBtn.title = 'Function: call your own code at this point of a replay';
   settingsBtn.setAttribute('aria-label', PREFIX + 'ui:settings');
 
   // `title` is plain human-readable hover copy - independent of aria-label, which
@@ -345,7 +348,7 @@ function installOverlay(config, html, css) {
   // exactly one result or cancellation carrying that id, which is how ir.js pairs them
   // (see pickQueue there). At most one pick is waiting at a time.
   const PICK_NAMES = {
-    F: 'For each item', field: '+ Field', assert: 'Check', wait: 'Wait', scroll: 'Scroll',
+    F: 'For each item', field: '+ Field', assert: 'Check', wait: 'Wait', scroll: 'Scroll', call: 'Function',
   };
   const CANCEL_HINT = '\n\nPress Escape to cancel.';
   let pending = null;
@@ -1161,9 +1164,30 @@ function installOverlay(config, html, css) {
 
   let fieldArmedKey = null;
 
+  // Names offered while typing.
+  function suggest(list, names) {
+    for (const name of names) {
+      if ([...list.children].some((option) => option.value === name)) continue;
+      const option = document.createElement('option');
+      option.value = name;
+      list.appendChild(option);
+    }
+  }
+
   function updateFieldsVisibility() {
     const show = fState === 'body';
     fieldsRow.hidden = !show;
+    // Checks on a saved field, and leaving an item out, exist only inside an item.
+    const fieldOption = shadow.querySelector('[data-pr="assert-type"] option[value="field"]');
+    const skipOption = shadow.querySelector('[data-pr="assert-fail"] option[value="skip"]');
+    fieldOption.disabled = !show;
+    skipOption.disabled = !show;
+    if (!show) {
+      const type = shadow.querySelector('[data-pr="assert-type"]');
+      const fail = shadow.querySelector('[data-pr="assert-fail"]');
+      if (type.value === 'field') { type.value = 'exists'; type.dispatchEvent(new Event('change')); }
+      if (fail.value === 'skip') fail.value = 'fail';
+    }
     if (!show) {
       fieldCustomWrap.hidden = true;
       fieldInput.value = '';
@@ -1223,6 +1247,7 @@ function installOverlay(config, html, css) {
     finishPick({
       key, rel, matches: fieldMatches(rel, items), items: items.length, tag: el.tagName.toLowerCase(), text: textOf(el),
     });
+    suggest(shadow.querySelector('[data-pr="fields-list"]'), [key]);
     say('Saved "' + key + '": ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
     fieldArmedKey = null;
   }
@@ -1306,10 +1331,24 @@ function installOverlay(config, html, css) {
     attribute: { needsValue: true, needsAttr: true, needsPick: true },
     'url-contains': { needsValue: false, needsAttr: false, needsPick: false },
     'url-equals': { needsValue: false, needsAttr: false, needsPick: false },
+    field: { needsValue: false, needsAttr: false, needsPick: false },
   };
+  const assertFieldInput = shadow.querySelector('[data-pr="assert-field"]');
+  const assertOpSelect = shadow.querySelector('[data-pr="assert-op"]');
+  const assertFailSelect = shadow.querySelector('[data-pr="assert-fail"]');
+  const assertCallInput = shadow.querySelector('[data-pr="assert-call"]');
+  const OPS_WITHOUT_VALUE = ['not-empty', 'number'];
+  assertFieldInput.setAttribute('aria-label', PREFIX + 'ui:assert-field');
+  assertOpSelect.setAttribute('aria-label', PREFIX + 'ui:assert-op');
+  assertFailSelect.setAttribute('aria-label', PREFIX + 'ui:assert-fail');
+  assertCallInput.setAttribute('aria-label', PREFIX + 'ui:assert-call');
 
   function assertReady() {
     const info = ASSERT_TYPE_INFO[assertTypeSelect.value];
+    if (assertTypeSelect.value === 'field') {
+      if (!assertFieldInput.value.trim()) return false;
+      return OPS_WITHOUT_VALUE.includes(assertOpSelect.value) || !!assertValueInput.value.trim();
+    }
     if (info.needsValue && !assertValueInput.value.trim()) return false;
     if (info.needsAttr && !assertAttrInput.value.trim()) return false;
     return true;
@@ -1318,7 +1357,11 @@ function installOverlay(config, html, css) {
   function updateAssertControls() {
     const info = ASSERT_TYPE_INFO[assertTypeSelect.value];
     assertAttrInput.hidden = !info.needsAttr;
-    assertValueInput.hidden = !info.needsValue;
+    const onField = assertTypeSelect.value === 'field';
+    assertFieldInput.hidden = !onField;
+    assertOpSelect.hidden = !onField;
+    assertValueInput.hidden = onField ? OPS_WITHOUT_VALUE.includes(assertOpSelect.value) : !info.needsValue;
+    assertCaptureBtn.textContent = onField ? 'Add check' : 'Use this URL';
     assertPickBtn.hidden = !info.needsPick;
     assertCaptureBtn.hidden = info.needsPick;
     assertPickBtn.disabled = !assertReady();
@@ -1328,6 +1371,8 @@ function installOverlay(config, html, css) {
   assertTypeSelect.addEventListener('change', () => { updateAssertControls(); fitExtras(); });
   assertAttrInput.addEventListener('input', updateAssertControls);
   assertValueInput.addEventListener('input', updateAssertControls);
+  assertFieldInput.addEventListener('input', updateAssertControls);
+  assertOpSelect.addEventListener('change', () => { updateAssertControls(); fitExtras(); });
   updateAssertControls();
 
   // Gives up a field, Check or Wait pick. A "For each item" pick is left running: these
@@ -1346,6 +1391,16 @@ function installOverlay(config, html, css) {
   // later picker click sends is exactly what the dropdown said at the moment "Pick
   // target"/"Capture" was pressed, not whatever the dropdown happens to show later.
   function currentCheckPayload() {
+    const check = currentCheck();
+    const call = assertCallInput.value.trim();
+    return check && {
+      ...check,
+      ...(assertFailSelect.value !== 'fail' && { onFail: assertFailSelect.value }),
+      ...(call && { call }),
+    };
+  }
+
+  function currentCheck() {
     const type = assertTypeSelect.value;
     const value = assertValueInput.value.trim();
     switch (type) {
@@ -1355,6 +1410,12 @@ function installOverlay(config, html, css) {
       case 'text-equals': return { checkType: 'text-equals', value };
       case 'text-contains': return { checkType: 'text-contains', value };
       case 'attribute': return { checkType: 'attribute', attribute: assertAttrInput.value.trim(), value };
+      case 'field': {
+        const op = assertOpSelect.value;
+        return {
+          checkType: 'field', field: assertFieldInput.value.trim(), op, ...(!OPS_WITHOUT_VALUE.includes(op) && { value }),
+        };
+      }
       case 'url-contains': return { checkType: 'url', op: 'contains', value: location.href };
       case 'url-equals': return { checkType: 'url', op: 'equals', value: location.href };
       default: return null;
@@ -1364,6 +1425,9 @@ function installOverlay(config, html, css) {
   function resetAssertPanel() {
     assertValueInput.value = '';
     assertAttrInput.value = '';
+    assertFieldInput.value = '';
+    assertCallInput.value = '';
+    assertFailSelect.value = 'fail';
     updateAssertControls();
   }
 
@@ -1375,9 +1439,19 @@ function installOverlay(config, html, css) {
       return;
     }
     const payload = currentCheckPayload();
+    // Inside the current item the check is made on every item, relative to it.
+    const inItem = !!(fState === 'body' && fItem && (el === fItem || fItem.contains(el)));
+    const rel = inItem ? relativeCandidates(el, fItem) : [];
+    if (inItem && !rel.length) {
+      say('That element cannot be told apart inside the item.\nTry a slightly different one.', 'bad');
+      armAssertPick();
+      return;
+    }
     bodyUsed = true;
-    finishPick({ ...payload, selectors: parents.map((p) => p.selector), tag: el.tagName.toLowerCase(), text: textOf(el) });
-    say('Check saved: ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
+    finishPick({
+      ...payload, ...(inItem && { rel }), selectors: parents.map((p) => p.selector), tag: el.tagName.toLowerCase(), text: textOf(el),
+    });
+    say((inItem ? 'Check saved for every item: ' : 'Check saved: ') + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
     resetAssertPanel();
   }
 
@@ -1414,7 +1488,9 @@ function installOverlay(config, html, css) {
     arm('assert');
     bodyUsed = true;
     finishPick(payload);
-    say('Check saved: URL ' + (payload.op === 'equals' ? 'is' : 'contains') + ' ' + JSON.stringify(payload.value), 'good');
+    say(payload.checkType === 'field'
+      ? 'Check saved for every item: field ' + JSON.stringify(payload.field)
+      : 'Check saved: URL ' + (payload.op === 'equals' ? 'is' : 'contains') + ' ' + JSON.stringify(payload.value), 'good');
     resetAssertPanel();
   });
 
@@ -1428,7 +1504,7 @@ function installOverlay(config, html, css) {
 
   // Only one side panel is open at a time.
   function closeOtherPanels(keep) {
-    for (const [panel, btn] of [[assertPanel, aBtn], [waitPanel, wBtn], [scrollPanel, sBtn]]) {
+    for (const [panel, btn] of [[assertPanel, aBtn], [waitPanel, wBtn], [scrollPanel, sBtn], [callPanel, cBtn]]) {
       if (panel !== keep && !panel.hidden) showPanel(panel, btn, false);
     }
   }
@@ -1629,6 +1705,30 @@ function installOverlay(config, html, css) {
     finishPick({ to });
     window.scrollTo(0, to === 'top' ? 0 : document.documentElement.scrollHeight);
     say('Scroll saved: to the ' + to + ' of the page.', 'good');
+  });
+
+  // --- Function panel -------------------------------------------------------------
+  const callPanel = shadow.querySelector('[data-pr="call"]');
+  const callNameInput = shadow.querySelector('[data-pr="call-name"]');
+  const callAddBtn = shadow.querySelector('[data-pr="call-add-btn"]');
+  callNameInput.setAttribute('aria-label', PREFIX + 'ui:call-name');
+  callNameInput.addEventListener('input', () => { callAddBtn.disabled = !callNameInput.value.trim(); });
+  cBtn.addEventListener('click', () => {
+    const show = callPanel.hidden;
+    abandonSidePick();
+    if (show) closeOtherPanels(callPanel);
+    showPanel(callPanel, cBtn, show);
+  });
+  callAddBtn.addEventListener('click', () => {
+    const handler = callNameInput.value.trim();
+    if (!handler) return;
+    if (pickingItem()) { refusePick('call', FINISH_ITEM_FIRST); return; }
+    arm('call');
+    bodyUsed = true;
+    finishPick({ handler });
+    say('Function saved: replay calls "' + handler + '" here' + (fState === 'body' ? ', for every item.' : '.'), 'good');
+    callNameInput.value = '';
+    callAddBtn.disabled = true;
   });
 
   // --- settings panel (Phase 3.4) -----------------------------------------------
@@ -2055,6 +2155,7 @@ function installOverlay(config, html, css) {
     // Re-announce state after a navigation re-runs this script: the R/F block may still
     // be logically open on the Node side even though the DOM was replaced.
     restore(state) {
+      if (state.handlers) suggest(shadow.querySelector('[data-pr="handlers-list"]'), state.handlers);
       if (state.rOpen) {
         rOpen = true;
         rBtn.setAttribute('aria-label', PREFIX + 'R:end');
