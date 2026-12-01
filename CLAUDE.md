@@ -198,10 +198,18 @@ whose logins it gets). `runFlow` opens a saved profile only when given `siteId`,
   shell takes no `SingletonLock`, so a second browser could open the same profile.
 - `<profile>.lock` (`files.acquireLock`) is held while a profile is open, and migration and
   `clearTracking` happen under it.
-- `clearTracking` is passed only by the recorder; replay never wipes. A `clearTracking`
-  recording self-verifies without the profile (`selfVerifyLaunch`).
-- `config.js` runs `flow.config` through `policy.sanitizeFlowConfig`: privileged keys
-  throw, and empty ones are dropped so they cannot clear a user's setting.
+- A replay passes `flow` to `openBrowser`; without `flow.profileVersion` (stamped by a
+  recording that had a profile) it gets no saved state unless
+  `profile.reuseForUnstamped`.
+- Self-verify runs on `snapshotTo`: a copy of the profile taken before the recording, so
+  login and banner steps still have a target. It is removed afterwards.
+- `<profile>/omnihop-profile.json` (`profile.claimProfile`) binds a per-site profile to
+  one `sitesDir` and any marked profile to one browser. Only marked (or empty) directories
+  may be wiped.
+- `clearTracking` is passed only by the recorder; replay never wipes.
+- `config.js` runs `flow.config` through `policy.sanitizeFlowConfig` and project config
+  files through `sanitizeProjectConfig`: privileged keys throw, blank ones are dropped so
+  they cannot clear a user's setting. `~/.omnihop/config.json` is the user layer.
 
 ### Replay: `src/interpret.js` + `src/candidates.js`
 

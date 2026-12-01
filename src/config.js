@@ -6,6 +6,8 @@
 //
 //   1. defaults          - this file's DEFAULTS, which import their numbers (and the
 //                          comments explaining those numbers) from constants.js
+//      (and under it, ~/.omnihop/config.json: this user's `browser` and `profile`
+//      settings, the only file that may choose the browser or the profile directory)
 //   2. omnihop.config.json   - found in cwd, or the nearest ancestor directory
 //   3. environment       - REPLAYRIGHT_* variables (see "ENV VARS" below)
 //   4. flow.config       - the optional `config` object inside a site's flow.json
@@ -73,6 +75,7 @@
 // selector and into every sites/*/last-recording.actions.json, so changing it invalidates
 // existing recordings (CLAUDE.md, "Gotchas"). It stays a constant, not a setting.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const {
@@ -81,9 +84,14 @@ const {
   SETTLE_TIMEOUT_MS,
   HEADLESS_PROBE_TIMEOUT_MS,
 } = require('./constants');
-const { sanitizeFlowConfig } = require('./policy');
+const { sanitizeFlowConfig, sanitizeProjectConfig } = require('./policy');
+const { expandHome } = require('./profile');
 
 const CONFIG_FILENAME = 'omnihop.config.json';
+// The user's own settings for this machine, relative to the home directory.
+const USER_CONFIG_PATH = path.join('.omnihop', 'config.json');
+// Settings that name a file or directory, which may use ~ or be relative.
+const PATH_KEYS = ['profile.dir', 'browser.executablePath'];
 const ENV_PREFIX = 'REPLAYRIGHT_';
 const ENV_CONFIG_PATH = 'REPLAYRIGHT_CONFIG_PATH';
 
@@ -136,9 +144,11 @@ const DEFAULTS = {
     // Recording only: wipe cookies/storage before and after, so the session starts and
     // ends logged-out. OFF by default: on by default is fatal for any flow behind a login.
     clearTracking: false,
-    // Override the profile directory entirely. null = the convention above. Relative
-    // paths resolve like sitesDir.
+    // Override the profile directory entirely. null = the convention above.
     dir: null,
+    // Replay flows without a profileVersion stamp with the saved profile too. OFF by
+    // default: they were written for a fresh browser.
+    reuseForUnstamped: false,
   },
 
   timeouts: {
@@ -225,6 +235,7 @@ const TYPES = {
   'profile.persist': { type: 'boolean' },
   'profile.clearTracking': { type: 'boolean' },
   'profile.dir': { type: 'string', nullable: true },
+  'profile.reuseForUnstamped': { type: 'boolean' },
 
   'timeouts.resolveWaitMs': { type: 'number' },
   'timeouts.settleMs': { type: 'number' },
@@ -434,6 +445,32 @@ function readConfigFile(filePath) {
   return parsed;
 }
 
+function readUserConfig(filePath) {
+  const parsed = readConfigFile(filePath);
+  const other = Object.keys(parsed).filter((key) => !['browser', 'profile'].includes(key.split('.')[0]));
+  if (other.length) {
+    throw new Error(`${filePath} holds only "browser" and "profile" settings (found: ${other.join(', ')}). `
+      + `Put the rest in a project's ${CONFIG_FILENAME}.`);
+  }
+  return parsed;
+}
+
+// A copy of a layer with ~ expanded in its path settings and relative ones resolved
+// against `base`: where that layer was written.
+function withResolvedPaths(patch, base) {
+  if (!isPlainObject(patch)) return patch;
+  const copy = deepClone(patch);
+  for (const dotted of PATH_KEYS) {
+    const [head, tail] = dotted.split('.');
+    for (const [holder, key] of [[copy, dotted], [copy[head], tail]]) {
+      if (isPlainObject(holder) && typeof holder[key] === 'string' && holder[key]) {
+        holder[key] = path.resolve(base, expandHome(holder[key]));
+      }
+    }
+  }
+  return copy;
+}
+
 // ---------------------------------------------------------------------------------
 // layer 3: environment
 // ---------------------------------------------------------------------------------
@@ -641,6 +678,7 @@ function configFromCliArgs(args = {}) {
       // an unset opt-in flag must not out-rank a config file that turned it on. Only the
       // true case is an actual statement from the command line.
       clearTracking: args.clearTracking || undefined,
+      reuseForUnstamped: args.useSavedProfile || undefined,
     },
     repeat: {
       defaultTimes: args.times,
@@ -699,6 +737,15 @@ function loadConfig({
   const layers = ['defaults'];
   const warnings = [];
 
+  // The user layer - ~/.omnihop/config.json: browser and profile settings for this
+  // machine. Under the project file, which may not set the privileged ones at all.
+  const userPath = path.join(os.homedir(), USER_CONFIG_PATH);
+  if (fs.existsSync(userPath)) {
+    const patch = readUserConfig(userPath);
+    mergeLayer(config, withResolvedPaths(patch, path.dirname(userPath)), userPath);
+    layers.push('user');
+  }
+
   // Layer 2 - omnihop.config.json.
   const explicitPath = configPath || (env && env[ENV_CONFIG_PATH]) || null;
   let foundPath = null;
@@ -716,8 +763,11 @@ function loadConfig({
   } else {
     foundPath = findConfigFile(cwd, searchUp);
   }
+  // Naming the user file explicitly changes nothing: it is already applied.
+  if (foundPath === userPath) foundPath = null;
   if (foundPath) {
-    mergeLayer(config, readConfigFile(foundPath), path.basename(foundPath) + ` (${foundPath})`);
+    const patch = sanitizeProjectConfig(readConfigFile(foundPath), foundPath);
+    mergeLayer(config, patch, path.basename(foundPath) + ` (${foundPath})`);
     layers.push('file');
   }
 
@@ -725,7 +775,7 @@ function loadConfig({
   const { patch: envPatch, warnings: envWarnings } = readEnvLayer(env || {});
   warnings.push(...envWarnings);
   if (Object.keys(envPatch).length) {
-    mergeLayer(config, envPatch, 'environment');
+    mergeLayer(config, withResolvedPaths(envPatch, cwd), 'environment');
     layers.push('env');
   }
 
@@ -743,15 +793,11 @@ function loadConfig({
     layers.push('cli');
   }
   if (cliOverrides) {
-    mergeLayer(config, cliOverrides, 'command line');
+    mergeLayer(config, withResolvedPaths(cliOverrides, cwd), 'command line');
     if (!layers.includes('cli')) layers.push('cli');
   }
 
   validate(config);
-  // Like sitesDir, so a scheduled run finds the same profile from any directory.
-  if (config.profile.dir) {
-    config.profile.dir = path.resolve(foundPath ? path.dirname(foundPath) : cwd, config.profile.dir);
-  }
 
   // Whether someone STATED output.path for this run. A config file repeating the default
   // (which `init` scaffolds) does not count; the environment, flow.config and the command

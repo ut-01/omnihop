@@ -8,6 +8,7 @@
 // `searchUp: false` is used wherever a test means "there is no config file": config.js
 // walks UP from cwd by default, and a temp dir under /tmp could in principle sit below
 // someone's stray omnihop.config.json.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -43,6 +44,14 @@ function writeConfig(dir, object) {
   return file;
 }
 
+// ~/.omnihop/config.json (in the temp HOME), the only file that may choose the browser.
+function writeUserConfig(t, object) {
+  const file = path.join(os.homedir(), '.omnihop', 'config.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(object));
+  t.after(() => fs.rmSync(file, { force: true }));
+}
+
 // The documented default shape, written out longhand rather than imported, so that a
 // change to DEFAULTS has to be made deliberately in two places.
 const DOCUMENTED_DEFAULTS = {
@@ -58,7 +67,7 @@ const DOCUMENTED_DEFAULTS = {
     proxy: null,
   },
   display: { mode: 'auto', screen: '1920x1080x24' },
-  profile: { persist: true, clearTracking: false, dir: null },
+  profile: { persist: true, clearTracking: false, dir: null, reuseForUnstamped: false },
   timeouts: { resolveWaitMs: 8000, settleMs: 10000, probeMs: 10000 },
   repeat: { defaultTimes: 5, maxTimes: 50 },
   quality: { strict: true, maxRowDropRatio: 0.5 },
@@ -270,9 +279,9 @@ test('env values are coerced to the schema type, not left as strings', () => {
   assert.strictEqual(config.browser.channel, 'chrome');
 });
 
-test('a nullable key can be explicitly unset from the environment', () => {
+test('a nullable key can be explicitly unset from the environment', (t) => {
   const dir = tmpDir();
-  writeConfig(dir, { browser: { channel: 'chrome' } });
+  writeUserConfig(t, { browser: { channel: 'chrome' } });
   const config = loadConfig({
     cwd: dir,
     searchUp: false,
@@ -444,14 +453,14 @@ test('configFromCliArgs maps cli.js flags onto the config shape', () => {
   assert.deepStrictEqual(patch.browser.args, ['--disable-dev-shm-usage', '--no-sandbox']);
 });
 
-test('flags that were not passed do not clobber lower layers', () => {
+test('flags that were not passed do not clobber lower layers', (t) => {
   const dir = tmpDir();
+  writeUserConfig(t, { browser: { args: ['--mute-audio'] } });
   writeConfig(dir, {
     display: { mode: ':7', screen: '800x600x24' },
     profile: { clearTracking: true },
     output: { path: 'out/{id}.csv' },
     repeat: { defaultTimes: 9 },
-    browser: { args: ['--mute-audio'] },
   });
 
   // Exactly what cli.js builds when the user typed no relevant flags at all: booleans
@@ -484,9 +493,9 @@ test('flags that were not passed do not clobber lower layers', () => {
 // merge semantics and validation
 // ---------------------------------------------------------------------------------
 
-test('arrays replace wholesale rather than concatenating across layers', () => {
+test('arrays replace wholesale rather than concatenating across layers', (t) => {
   const dir = tmpDir();
-  writeConfig(dir, { browser: { args: ['--mute-audio', '--foo'] } });
+  writeUserConfig(t, { browser: { args: ['--mute-audio', '--foo'] } });
   const config = loadConfig({
     cwd: dir,
     searchUp: false,
@@ -495,9 +504,9 @@ test('arrays replace wholesale rather than concatenating across layers', () => {
   assert.deepStrictEqual(config.browser.args, ['--no-sandbox']);
 });
 
-test('an object-valued leaf (browser.proxy) is one value, not a sub-tree with known keys', () => {
+test('an object-valued leaf (browser.proxy) is one value, not a sub-tree with known keys', (t) => {
   const dir = tmpDir();
-  writeConfig(dir, { browser: { proxy: { server: 'http://p:1', username: 'u', password: 'p' } } });
+  writeUserConfig(t, { browser: { proxy: { server: 'http://p:1', username: 'u', password: 'p' } } });
   const config = loadConfig({ cwd: dir, searchUp: false, env: {} });
   assert.deepStrictEqual(config.browser.proxy, { server: 'http://p:1', username: 'u', password: 'p' });
 });

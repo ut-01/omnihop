@@ -27,7 +27,7 @@ const drift = require('./src/drift');
 const { probeRequiresHeaded } = require('./src/headless-probe');
 const { setLogFormat, setLogSiteId } = require('./src/log');
 const { ensureDisplay } = require('./src/display');
-const { withBrowser, selfVerifyLaunch } = require('./src/browser');
+const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
 const { loadConfig, resolveSitesDir } = require('./src/config');
 
 const REPO_ROOT = __dirname;
@@ -64,6 +64,7 @@ function configOverridesFrom(options = {}) {
       persist: options.persist,
       clearTracking: options.clearTracking,
       dir: options.profileDir,
+      reuseForUnstamped: options.useSavedProfile,
     },
     timeouts: {
       resolveWaitMs: options.resolveWaitMs,
@@ -112,6 +113,7 @@ function runFlowOptionsFrom(config) {
     repeatMaxTimes: config.repeat.maxTimes,
     browser: config.browser,
     profile: config.profile,
+    sitesDir: resolveSitesDir(config),
   };
 }
 
@@ -172,8 +174,10 @@ async function record(options = {}) {
   const displayHandle = options.headless
     ? { dispose: () => {} }
     : await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
+  const snapshot = makeSnapshot();
   try {
-    const { flow, paths, warnings } = await recordSite({
+    const { flow, paths, warnings, savedProfile } = await recordSite({
+      snapshotTo: snapshot.dir,
       siteId,
       url,
       drive: options.drive,
@@ -200,7 +204,7 @@ async function record(options = {}) {
       artifactsDir: paths.failures,
       quality: config.quality,
       ...runFlowOptionsFrom(config),
-      ...selfVerifyLaunch({ siteId, userDataDir: options.userDataDir, profile: config.profile }),
+      ...selfVerifyLaunch({ siteId, savedProfile, snapshotDir: snapshot.dir }),
     });
 
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
@@ -213,6 +217,7 @@ async function record(options = {}) {
 
     return { flow, paths, warnings, verified: verifyResult.ok, verify: verifyResult, emittedPath };
   } finally {
+    snapshot.remove();
     displayHandle.dispose();
   }
 }
@@ -302,15 +307,18 @@ async function play(options = {}) {
   // headed mode - see src/headless-probe.js.
   const output = openOutput({ config: configWithFlow, siteId, siteDir: paths.dir, command: 'play' });
   const launch = {
+    flow,
+    sitesDir: resolvedSitesDir,
     siteId,
     userDataDir: options.userDataDir,
     headless: options.headless ?? !flow.requiresHeaded,
     browser: configWithFlow.browser,
     profile: configWithFlow.profile,
   };
-  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithFlow.display, async (page) => {
+  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithFlow.display, async (page, { profileDir }) => {
     const runStats = await runFlow(flow, {
       page,
+      savedProfile: !!profileDir,
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
       ...runFlowOptionsFrom(configWithFlow),

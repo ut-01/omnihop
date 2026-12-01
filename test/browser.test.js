@@ -12,7 +12,7 @@ const { execFile } = require('node:child_process');
 const { chromium } = require('playwright');
 
 const { sitesDir, recordSite, sitePaths } = require('./helpers/temp-sites');
-const { openBrowser, launchSettings, profileFor } = require('../src/browser');
+const { openBrowser: launchBrowser, launchSettings, profileFor } = require('../src/browser');
 const { defaultProfileDir, legacyProfileDir } = require('../src/profile');
 const { runFlow } = require('../src/interpret');
 const { loadConfig } = require('../src/config');
@@ -29,6 +29,9 @@ function cli(...args) {
     });
   });
 }
+
+// As the recorder and replay do: on behalf of this sites directory.
+const openBrowser = (options) => launchBrowser({ sitesDir, ...options });
 
 const requests = [];
 let server;
@@ -67,6 +70,7 @@ function writeFlow(siteId, extra = {}) {
     startUrl: `${base}/`,
     requiresHeaded: false,
     verified: true,
+    profileVersion: 1,
     config: { timeouts: { resolveWaitMs: 500 } },
     steps: [loggedInAs('alice'), clickWho],
     ...extra,
@@ -213,7 +217,7 @@ test('profile.persist=false replays logged out and leaves the saved profile alon
 
 test('clearTracking never wipes logins during a replay', async () => {
   await recordLogin('no-wipe');
-  writeFlow('no-wipe', { config: { timeouts: { resolveWaitMs: 500 }, profile: { clearTracking: true } } });
+  writeFlow('no-wipe');
 
   const play = await cli('play', '--id=no-wipe', `--sites-dir=${sitesDir}`, '--headless', '--clear-tracking');
 
@@ -242,7 +246,7 @@ test('runFlow\'s own launch uses a saved profile only when told which site it is
   await recordLogin('direct');
   const flow = JSON.parse(fs.readFileSync(writeFlow('direct').flow, 'utf8'));
 
-  const named = await runFlow(flow, { siteId: 'direct', resolveWaitMs: 500, minDelayMs: 0, maxDelayMs: 0 });
+  const named = await runFlow(flow, { sitesDir, siteId: 'direct',resolveWaitMs: 500, minDelayMs: 0, maxDelayMs: 0 });
   assert.strictEqual(named.errors.length, 0, JSON.stringify(named.errors));
 
   await assert.rejects(runFlow(flow, { resolveWaitMs: 500 }), /nobody/);
@@ -274,7 +278,8 @@ test('userAgent, viewport, locale and timezone are applied with and without a pr
   }
 });
 
-test('play applies browser settings from omnihop.config.json, including the proxy', async () => {
+test('play applies browser settings from the user config, including the proxy', async () => {
+  const userConfig = path.join(os.homedir(), '.omnihop', 'config.json');
   const proxied = [];
   const proxy = http.createServer((req, res) => {
     proxied.push({ url: req.url, headers: req.headers });
@@ -283,14 +288,15 @@ test('play applies browser settings from omnihop.config.json, including the prox
   });
   await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   writeFlow('settings-cli', { startUrl: 'http://omnihop-fixture.invalid/', steps: [loggedInAs('proxied'), clickWho] });
-  fs.writeFileSync(path.join(sitesDir, 'omnihop.config.json'), JSON.stringify({
+  fs.mkdirSync(path.dirname(userConfig), { recursive: true });
+  fs.writeFileSync(userConfig, JSON.stringify({
     browser: { userAgent: 'from-config', proxy: { server: `http://127.0.0.1:${proxy.address().port}` } },
   }));
   try {
     const play = await cli('play', '--id=settings-cli', `--sites-dir=${sitesDir}`, '--headless');
     assert.strictEqual(play.status, 0, play.output);
   } finally {
-    fs.rmSync(path.join(sitesDir, 'omnihop.config.json'));
+    fs.rmSync(userConfig);
     proxy.closeAllConnections();
     proxy.close();
   }
@@ -395,7 +401,7 @@ test('flow.json config may not set privileged keys, and says where to set them',
     assert.throws(() => loadConfig({ cwd: sitesDir, searchUp: false, env: {}, flow: { config } }), (err) => {
       assert.ok(err.message.includes(key), err.message);
       assert.ok(err.message.includes(where), err.message);
-      assert.match(err.message, /omnihop\.config\.json/);
+      assert.match(err.message, /omnihop[./](omnihop\.)?config\.json/);
       return true;
     });
     assert.throws(() => loadConfig({ cwd: sitesDir, searchUp: false, env: {}, flowConfig: config }), /may not set/);

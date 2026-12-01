@@ -117,6 +117,7 @@ async function verifyFlow(flow, options = {}) {
     chromiumArgs: options.chromiumArgs,
     // Which browser to launch and which saved profile to open - see browser.js.
     siteId: options.siteId,
+    sitesDir: options.sitesDir,
     userDataDir: options.userDataDir,
     browser: options.browser,
     profile: options.profile,

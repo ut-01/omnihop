@@ -24,7 +24,7 @@ const { buildFlow } = require('./ir');
 const { isOverlayAction, parseMarker } = require('./generalize');
 const { MARKER_PREFIX } = require('./constants');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
-const { openBrowser } = require('./browser');
+const { openBrowser, PROFILE_VERSION } = require('./browser');
 const { ensureDisplay } = require('./display');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -118,6 +118,9 @@ async function recordSite({
   browser = {},
   // EXTRA Chromium args, on top of browser.args.
   chromiumArgs = [],
+  // A directory that receives the profile as it was before this recording, for the replay
+  // that checks it.
+  snapshotTo,
   // config.js's resolved sitesDir (Phase 5.4's --sites-dir). Defaults to the repo's own
   // sites/, matching every pre-5.4 caller's behavior unchanged.
   sitesDir = path.join(REPO_ROOT, 'sites'),
@@ -158,9 +161,13 @@ async function recordSite({
       viewport: null,
       extraArgs: chromiumArgs,
       clearTracking,
+      sitesDir,
+      snapshotTo,
     });
     try {
-      return await recordSession({ siteId, url, drive, context: session.context, paths });
+      return await recordSession({
+        siteId, url, drive, context: session.context, paths, savedProfile: !!session.profileDir,
+      });
     } finally {
       // Also wipes the profile again when clearTracking asked for it.
       await session.close();
@@ -172,7 +179,7 @@ async function recordSite({
   }
 }
 
-async function recordSession({ siteId, url, drive, context, paths }) {
+async function recordSession({ siteId, url, drive, context, paths, savedProfile }) {
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
@@ -313,6 +320,8 @@ async function recordSession({ siteId, url, drive, context, paths }) {
   await Promise.allSettled(pending);
 
   const { flow, warnings } = buildFlow({ siteId, url, actionLog, overlayEvents });
+  // Lets replay use the saved profile (see browser.js).
+  if (savedProfile) flow.profileVersion = PROFILE_VERSION;
 
   fs.writeFileSync(paths.actions, JSON.stringify({ actionLog, overlayEvents }, null, 2));
   fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
@@ -322,7 +331,7 @@ async function recordSession({ siteId, url, drive, context, paths }) {
   for (const warning of warnings) logWarn(`${warning.type}: ${warning.message}`);
   if (!flow.steps.length) logError('Nothing replayable was recorded.');
 
-  return { flow, warnings, paths };
+  return { flow, warnings, paths, savedProfile };
 }
 
 module.exports = { recordSite, sitePaths, countSteps, enrichCandidates };

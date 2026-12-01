@@ -10,7 +10,14 @@
 //   userDataDir (a caller's own)  >  profile.dir  >  profile.persist (default true):
 //   ~/.omnihop/profiles/<siteId>.  persist false, or no siteId: no profile at all.
 //
-// One run per profile: a `<profile>.lock` file (files.js) is held while it is open.
+// A flow recorded with a saved profile is stamped `profileVersion`. A flow without the
+// stamp was written for a fresh browser, so it replays without saved state unless the user
+// opts in (profile.reuseForUnstamped, --use-saved-profile). The check that follows a
+// recording runs on a throwaway copy of the profile as it was BEFORE the recording, so
+// the steps that logged in or closed a banner still have something to act on.
+//
+// One run per profile: a `<profile>.lock` file (files.js) is held while it is open, and
+// the marker inside it (profile.js) says which project and browser it belongs to.
 //
 // HEADLESS AND HEADED. Playwright's default headless browser is a separate, smaller build
 // (chromium-headless-shell) that does not lock the profile it opens, so a second browser
@@ -24,32 +31,63 @@
 // for it. Replay never wipes: a scheduled job must not silently log itself out. For a
 // logged-out replay, set profile.persist to false.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 
 const { CHROMIUM_ARGS } = require('./constants');
 const { ensureDisplay } = require('./display');
 const { acquireLock } = require('./files');
-const { logWarn } = require('./log');
+const { logInfo, logWarn } = require('./log');
 const {
-  clearTrackingData, defaultProfileDir, browserHolding, migrateLegacyProfile,
+  clearTrackingData, expandHome, defaultProfileDir, assertNoCaseVariant, claimProfile,
+  copyProfile, browserHolding, migrateLegacyProfile,
 } = require('./profile');
 
+const PROFILE_VERSION = 1;
 const PROFILE_IN_USE = /ProcessSingleton|SingletonLock|profile (appears to be|is already) in use|existing browser session/i;
+const SAVED_PROFILE_HINT = 'a step failed while replaying with the saved browser profile: a step that logged '
+  + 'in or closed a banner may find nothing to act on now. Add "optional": true to that step in flow.json, '
+  + 'or set profile.persist=false to replay without saved state.';
+
+const absolute = (value) => path.resolve(expandHome(value));
 
 // The profile directory a run would use, or null for none.
 function profileFor({ siteId, userDataDir, profile = {} }) {
-  if (userDataDir) return path.resolve(userDataDir);
-  if (profile.dir) return path.resolve(profile.dir);
+  if (userDataDir) return absolute(userDataDir);
+  if (profile.dir) return absolute(profile.dir);
   if (profile.persist === false || !siteId) return null;
   return defaultProfileDir(siteId);
 }
 
-// The profile for the replay that follows a recording. After a clearTracking recording it
-// must be throwaway, or that replay would log the saved profile straight back in.
-function selfVerifyLaunch({ siteId, userDataDir, profile }) {
-  if (profile.clearTracking) return { siteId, profile: { persist: false } };
-  return { siteId, userDataDir, profile };
+// The profile settings a replay of `flow` may use (see THE PROFILE above).
+function replayProfile(flow, { siteId, userDataDir, profile = {} }) {
+  if (userDataDir || profile.reuseForUnstamped || flow.profileVersion >= PROFILE_VERSION) return profile;
+  if (profileFor({ siteId, profile })) {
+    logWarn('this flow has no profileVersion (it was recorded for a fresh browser), so it replays without '
+      + 'saved logins. Record it again, or pass --use-saved-profile '
+      + '(profile.reuseForUnstamped in ~/.omnihop/config.json).');
+  }
+  return { persist: false, dir: null };
+}
+
+// A temp directory for the copy of a profile; it holds cookies, so it never outlives the run.
+function makeSnapshot() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-verify-'));
+  const remove = () => {
+    process.removeListener('exit', remove);
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  process.on('exit', remove);
+  return { dir, remove };
+}
+
+// The launch for the replay that follows a recording: the pre-recording copy, or no
+// profile when the recording had none.
+function selfVerifyLaunch({ siteId, savedProfile, snapshotDir }) {
+  return savedProfile
+    ? { siteId, userDataDir: snapshotDir, profile: {} }
+    : { siteId, userDataDir: undefined, profile: { persist: false, dir: null } };
 }
 
 // config.js's browser.* as Playwright launch options.
@@ -93,29 +131,44 @@ function explainLaunchError(err, profileDir) {
     + 'or set profile.persist to false.', { cause: err });
 }
 
+function wipe(profileDir) {
+  const removed = clearTrackingData(profileDir);
+  if (removed.length) logInfo(`clearTracking removed ${removed.join(', ')} from ${profileDir}`);
+}
+
 // Opens a browser ready to drive. -> { context, page, profileDir, close() }
 //
-// `viewport` is the default when browser.viewport is unset. `clearTracking` is the
-// recorder's (see the header); a replay that merely has profile.clearTracking configured
-// is told it does nothing.
+// `flow` is given by a replay, and decides whether it may use a saved profile. `sitesDir`
+// says which project the per-site profile belongs to. `viewport` is the default when
+// browser.viewport is unset. `clearTracking` is the recorder's (see the header); a replay
+// that merely has profile.clearTracking configured is told it does nothing. `snapshotTo`
+// receives a copy of the profile as it is just before the browser opens it.
 async function openBrowser({
-  siteId, userDataDir, browser = {}, profile = {}, headless = true, viewport, extraArgs = [],
-  clearTracking = false,
+  flow, siteId, sitesDir, userDataDir, browser = {}, profile: requested = {}, headless = true,
+  viewport, extraArgs = [], clearTracking = false, snapshotTo,
 } = {}) {
-  const { executablePath } = browser;
+  if (browser.executablePath) browser = { ...browser, executablePath: absolute(browser.executablePath) };
+  const { executablePath, channel } = browser;
   if (executablePath && !fs.existsSync(executablePath)) {
     throw new Error(`browser.executablePath "${executablePath}" does not exist`);
   }
-  if (profile.clearTracking && !clearTracking) {
+  if (requested.clearTracking && !clearTracking) {
     logWarn('profile.clearTracking applies to recording only; this replay keeps the saved logins '
       + '(set profile.persist to false for a logged-out replay)');
+  }
+  const profile = flow ? replayProfile(flow, { siteId, userDataDir, profile: requested }) : requested;
+  if (executablePath || channel) {
+    logInfo(`browser: ${executablePath ?? `channel ${channel}`} (not the default bundled Chromium)`);
   }
 
   const profileDir = profileFor({ siteId, userDataDir, profile });
   // Ours to create, protect and migrate into - as opposed to a directory the user named.
   const ownProfile = !!profileDir && !userDataDir && !profile.dir;
-  // Cookies live here: readable by this user only.
-  if (ownProfile) fs.mkdirSync(path.dirname(profileDir), { recursive: true, mode: 0o700 });
+  if (ownProfile) {
+    assertNoCaseVariant(siteId);
+    // Cookies live here: readable by this user only.
+    fs.mkdirSync(path.dirname(profileDir), { recursive: true, mode: 0o700 });
+  }
   const release = profileDir ? lockProfile(profileDir, siteId) : () => {};
   const launch = launchSettings(browser, { headless, persistent: !!profileDir, extraArgs });
   const options = contextSettings(browser, viewport);
@@ -124,22 +177,30 @@ async function openBrowser({
   let context;
   try {
     if (profileDir) {
+      if (ownProfile) migrateLegacyProfile(siteId, profileDir);
+      const claim = claimProfile(profileDir, { own: ownProfile, siteId, sitesDir, browser });
+      if (clearTracking && !claim.marked) {
+        throw new Error(`clearTracking refuses to wipe ${profileDir}: omnihop did not create it. `
+          + 'Point profile.dir at a new or empty directory, or turn clearTracking off.');
+      }
       if (ownProfile) {
-        migrateLegacyProfile(siteId, profileDir);
         fs.mkdirSync(profileDir, { recursive: true });
         fs.chmodSync(profileDir, 0o700);
       }
-      if (clearTracking) {
-        // Never wipe under a browser that has the profile open.
-        if (browserHolding(profileDir)) throw new Error('the profile is already in use');
-        clearTrackingData(profileDir);
+      // Never wipe or copy under a browser that has the profile open.
+      if ((clearTracking || snapshotTo) && browserHolding(profileDir)) {
+        throw new Error('the profile is already in use');
       }
+      if (clearTracking) wipe(profileDir);
+      if (snapshotTo && fs.existsSync(profileDir)) copyProfile(profileDir, snapshotTo);
       context = await chromium.launchPersistentContext(profileDir, { ...launch, ...options });
+      claim.commit();
     } else {
       instance = await chromium.launch(launch);
       context = await instance.newContext(options);
     }
   } catch (err) {
+    if (context) await context.close().catch(() => {});
     if (instance) await instance.close().catch(() => {});
     const explained = explainLaunchError(err, profileDir);
     release();
@@ -153,7 +214,7 @@ async function openBrowser({
         await context.close().catch(() => {});
         if (instance) await instance.close().catch(() => {});
         // Again on the way out, so nothing this session collected is left behind.
-        if (clearTracking && profileDir) clearTrackingData(profileDir);
+        if (clearTracking && profileDir) wipe(profileDir);
       } finally {
         release();
       }
@@ -171,9 +232,9 @@ async function openBrowser({
   }
 }
 
-// Runs `fn(page)` in a browser and always closes it. A headed launch needs a real X
-// display: on a desktop ensureDisplay() is a no-op, on a headless Linux box it starts a
-// scoped Xvfb, which must be reaped on every exit path.
+// Runs `fn(page, { profileDir })` in a browser and always closes it. A headed launch needs
+// a real X display: on a desktop ensureDisplay() is a no-op, on a headless Linux box it
+// starts a scoped Xvfb, which must be reaped on every exit path.
 async function withBrowser(options, display, fn) {
   const handle = options.headless
     ? { dispose: () => {} }
@@ -181,7 +242,7 @@ async function withBrowser(options, display, fn) {
   try {
     const session = await openBrowser(options);
     try {
-      return await fn(session.page);
+      return await fn(session.page, { profileDir: session.profileDir });
     } finally {
       await session.close();
     }
@@ -191,9 +252,13 @@ async function withBrowser(options, display, fn) {
 }
 
 module.exports = {
+  PROFILE_VERSION,
+  SAVED_PROFILE_HINT,
   openBrowser,
   withBrowser,
   profileFor,
+  replayProfile,
+  makeSnapshot,
   selfVerifyLaunch,
   launchSettings,
   contextSettings,

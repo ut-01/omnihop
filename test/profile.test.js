@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { clearTrackingData, defaultProfileDir } = require('../src/profile');
+const { clearTrackingData, defaultProfileDir, MARKER_FILE } = require('../src/profile');
 const { recordSite, sitePaths } = require('./helpers/temp-sites');
 
 // A minimal local page - these tests care about which profile dir a session launches
@@ -78,6 +78,8 @@ test('clearTrackingData is a silent no-op against a profile dir that does not ex
 
 test('clearTracking: true wipes tracking data both before launch and after the session closes', async () => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playright-profile-cleartest-'));
+  // Only a directory carrying omnihop's marker may be wiped.
+  fs.writeFileSync(path.join(profileDir, MARKER_FILE), '{}');
   // A "leftover from a previous session" marker, in a path clearTrackingData removes
   // wholesale. If the before-launch wipe runs, this must be gone by the time `drive`
   // gets to inspect the live session.

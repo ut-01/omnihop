@@ -222,8 +222,12 @@ function acquireLock(lockPath, what) {
 
   const holder = readLock(lockPath);
   const who = holder ? `pid ${holder.pid} on ${holder.host}, since ${holder.startedAt}` : 'unknown holder';
-  throw new Error(`${what} is in use by another run (${who}; lock file ${lockPath}). `
-    + 'If no run is active, delete that file.');
+  const advice = holder && holder.host !== os.hostname()
+    ? `That is another machine or container (this one is ${os.hostname()}), so whether it is still running `
+      + `cannot be checked from here and the lock only expires after ${FOREIGN_LOCK_MAX_AGE_MS / 3600000} hours. `
+      + 'If that run is gone (a stopped container, a renamed machine), delete that file.'
+    : 'If no run is active, delete that file.';
+  throw new Error(`${what} is in use by another run (${who}; lock file ${lockPath}). ${advice}`);
 }
 
 module.exports = {

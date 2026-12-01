@@ -24,6 +24,8 @@ process.env.TMPDIR = path.join(root, 'tmp');
 process.env.USERPROFILE = process.env.HOME;
 fs.mkdirSync(process.env.HOME);
 fs.mkdirSync(process.env.TMPDIR);
+// Old profiles are also searched for in /tmp and the per-user temp dir: keep that here.
+process.env.OMNIHOP_LEGACY_TEMP_DIRS = process.env.TMPDIR;
 process.on('exit', () => {
   try {
     fs.rmSync(root, { recursive: true, force: true });

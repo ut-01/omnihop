@@ -15,7 +15,7 @@ const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = requir
 const { runsDir } = require('./run-record');
 const { EXIT_CODE } = require('./constants');
 const { ensureDisplay } = require('./display');
-const { withBrowser, selfVerifyLaunch } = require('./browser');
+const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./browser');
 const { findPrivilegedFlowConfigKeys, privilegedFlowConfigMessage } = require('./policy');
 const { loadConfig, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
 const { findSecretRefs } = require('./secrets');
@@ -98,6 +98,8 @@ Options:
                                  play share one profile per site in
                                  ~/.omnihop/profiles/<id>, so cookie banners and logins
                                  carry over. Replay never wipes it.
+  --use-saved-profile            Replay a flow that has no profileVersion (recorded for a
+                                 fresh browser) with the saved profile anyway.
   --times <n>                    Override every repeat block's iteration count. Capped by
                                  config.repeat.maxTimes (default 50) - raise it in
                                  omnihop.config.json if you really mean more.
@@ -199,6 +201,7 @@ function runFlowOptionsFrom(config) {
     // --disable-dev-shm-usage/--disable-gpu/--no-sandbox mapped to via configFromCliArgs.
     browser: config.browser,
     profile: config.profile,
+    sitesDir: resolveSitesDir(config),
   };
 }
 
@@ -244,8 +247,10 @@ async function cmdRecord(args) {
   // covers the whole command with one Xvfb instance rather than starting/stopping it
   // twice. On a normal desktop DISPLAY is already set and this is a no-op.
   const displayHandle = await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
+  const snapshot = makeSnapshot();
   try {
-    const { flow, paths } = await recordSite({
+    const { flow, paths, savedProfile } = await recordSite({
+      snapshotTo: snapshot.dir,
       siteId: args.id,
       url: args.url,
       clearTracking: config.profile.clearTracking,
@@ -269,7 +274,7 @@ async function cmdRecord(args) {
       artifactsDir: paths.failures,
       quality: config.quality,
       ...runFlowOptionsFrom(config),
-      ...selfVerifyLaunch({ siteId: args.id, profile: config.profile }),
+      ...selfVerifyLaunch({ siteId: args.id, savedProfile, snapshotDir: snapshot.dir }),
     });
 
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
@@ -284,6 +289,7 @@ async function cmdRecord(args) {
 
     if (!ok) process.exitCode = 1;
   } finally {
+    snapshot.remove();
     displayHandle.dispose();
   }
 }
@@ -362,14 +368,17 @@ async function cmdPlay(args) {
   // time) as needing headed mode - see headless-probe.js.
   const output = openOutput({ config: configWithCliArgs, siteId: args.id, siteDir: paths.dir, command: 'play' });
   const launch = {
+    flow,
     siteId: args.id,
+    sitesDir: resolvedSitesDir,
     headless: args.headless ?? !flow.requiresHeaded,
     browser: configWithCliArgs.browser,
     profile: configWithCliArgs.profile,
   };
-  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithCliArgs.display, async (page) => {
+  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithCliArgs.display, async (page, { profileDir }) => {
     const runStats = await runFlow(flow, {
       page,
+      savedProfile: !!profileDir,
       artifactsDir: paths.failures,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
@@ -608,6 +617,7 @@ function playOptionsForRunAll(siteId, args) {
     display: args.display,
     screen: args.screen,
     browserArgs: browserArgs.length ? browserArgs : undefined,
+    useSavedProfile: args.useSavedProfile || undefined,
     logFormat: args.log,
   };
 }
@@ -835,6 +845,10 @@ function buildExampleConfigWithComments() {
   "sitesDir": ${JSON.stringify(def.sitesDir)},
 
   "browser": {
+    // channel, executablePath, args and proxy are not accepted in this file, which may
+    // arrive with a shared flow: set them in ~/.omnihop/config.json, with REPLAYRIGHT_*
+    // environment variables, or on the command line where a flag exists.
+
     // Playwright browser channel ('chrome', 'msedge', ...). null = bundled Chromium,
     // which is what every recording so far was made against.
     "channel": ${JSON.stringify(def.browser.channel)},
@@ -884,9 +898,13 @@ function buildExampleConfigWithComments() {
     // starts and ends logged-out. Replay never wipes. OFF by default.
     "clearTracking": ${JSON.stringify(def.profile.clearTracking)},
 
-    // Override the profile directory entirely. null = ~/.omnihop/profiles/<id>. Relative
-    // paths resolve against this file's directory.
-    "dir": ${JSON.stringify(def.profile.dir)}
+    // Override the profile directory entirely. null = ~/.omnihop/profiles/<id>. Not
+    // accepted in this file: set it in ~/.omnihop/config.json.
+    "dir": ${JSON.stringify(def.profile.dir)},
+
+    // Replay flows that have no profileVersion with the saved profile. Not accepted in
+    // this file: set it in ~/.omnihop/config.json.
+    "reuseForUnstamped": ${JSON.stringify(def.profile.reuseForUnstamped)}
   },
 
   "timeouts": {
@@ -947,19 +965,26 @@ function buildExampleConfigWithComments() {
 }
 
 // `--headless` and `--requires-headed` take an optional value, which parseArgs cannot
-// express: spell out the value so a bare flag means true wherever it appears.
+// express: spell out the value so a bare flag means true wherever it appears. A value that
+// is neither true nor false is refused rather than guessed at.
 const OPTIONAL_BOOLEAN_FLAGS = new Set(['--headless', '--requires-headed']);
 
 function expandBooleanFlags(argv) {
   const out = [];
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
+    const [flag, ...inline] = argv[i].split('=');
     if (!OPTIONAL_BOOLEAN_FLAGS.has(flag)) {
-      out.push(flag);
+      out.push(argv[i]);
       continue;
     }
-    const value = ['true', 'false'].includes(argv[i + 1]) ? argv[++i] : 'true';
-    out.push(`${flag}=${value}`);
+    let value = 'true';
+    if (inline.length) value = inline.join('=');
+    else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('-')) value = argv[++i];
+    const normalized = value.toLowerCase();
+    if (normalized !== 'true' && normalized !== 'false') {
+      throw new Error(`${flag} takes true or false, got ${JSON.stringify(value)}`);
+    }
+    out.push(`${flag}=${normalized}`);
   }
   return out;
 }
@@ -976,6 +1001,7 @@ async function main() {
       headless: { type: 'string' },
       'requires-headed': { type: 'string' },
       'clear-tracking': { type: 'boolean' },
+      'use-saved-profile': { type: 'boolean' },
       times: { type: 'string' },
       out: { type: 'string' },
       'sites-dir': { type: 'string' },
@@ -1017,6 +1043,7 @@ async function main() {
     // when set (record/verify only; play/emit/list ignore it).
     requiresHeaded: values['requires-headed'] === undefined ? undefined : values['requires-headed'] !== 'false',
     clearTracking: values['clear-tracking'] ?? false,
+    useSavedProfile: values['use-saved-profile'] ?? false,
     times: values.times ? Number(values.times) : undefined,
     out: values.out,
     sitesDir: values['sites-dir'],
