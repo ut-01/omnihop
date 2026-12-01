@@ -186,6 +186,33 @@ replay skip a genuine step once that element went disabled.
 `ir.js` deliberately drops `action.ariaSnapshot` from steps (≈1KB each) to keep `flow.json`
 hand-editable; the full snapshots survive in `last-recording.actions.json`.
 
+### Browser launch: `src/browser.js` + `src/profile.js`
+
+`openBrowser()` is the only place a browser is launched (record, verify, play, `index.js`,
+`runFlow`'s own launch), so `browser.*` (`executablePath` for Brave, `channel`, `args`,
+`userAgent`, `viewport`, `locale`, `timezoneId`, `proxy`) and `profile.*` mean the same
+everywhere. Record and replay share the persistent profile `~/.omnihop/profiles/<id>`,
+keyed by the id the caller states, never by `flow.siteId` (a shared flow must not pick
+whose logins it gets). `runFlow` opens a saved profile only when given `siteId`,
+`userDataDir` or `profile.dir`. Invariants:
+
+- A persistent headless launch uses `channel: 'chromium'`. Playwright's default headless
+  shell takes no `SingletonLock`, so a second browser could open the same profile.
+- `<profile>.lock` (`files.acquireLock`) is held while a profile is open, and migration and
+  `clearTracking` happen under it.
+- A replay passes `flow` to `openBrowser`; without `flow.profileVersion` (stamped by a
+  recording that had a profile) it gets no saved state unless
+  `profile.reuseForUnstamped`.
+- Self-verify runs on `snapshotTo`: a copy of the profile taken before the recording, so
+  login and banner steps still have a target. It is removed afterwards.
+- `<profile>/omnihop-profile.json` (`profile.claimProfile`) binds a per-site profile to
+  one `sitesDir` and any marked profile to one browser. Only marked (or empty) directories
+  may be wiped.
+- `clearTracking` is passed only by the recorder; replay never wipes.
+- `config.js` runs `flow.config` through `policy.sanitizeFlowConfig` and project config
+  files through `sanitizeProjectConfig`: privileged keys throw, blank ones are dropped so
+  they cannot clear a user's setting. `~/.omnihop/config.json` is the user layer.
+
 ### Replay: `src/interpret.js` + `src/candidates.js`
 
 Three step kinds nest arbitrarily: `action`, `repeat`, `foreach`. The `flow.json` schema
@@ -291,8 +318,10 @@ every run regardless.
 `sites/<id>/`: `flow.json` (authoritative, hand-editable), `flow.js` (debug view),
 `last-recording.actions.json` (raw forensics), `fingerprint.json` + `history.jsonl` (drift),
 `failures/` (screenshot + HTML at the moment a step failed). `sites/_template/` is docs
-only and is skipped by `list`. Recording profiles are persisted in
-`os.tmpdir()/playright-profile-<id>` so cookie banners stay dismissed between sessions.
+only and is skipped by `list`. Browser profiles live outside it, in
+`~/.omnihop/profiles/<id>`. Tests must not touch the real one: `npm test` preloads
+`test/helpers/temp-home.js` (temp `HOME` and `TMPDIR`); a new test file that replays or
+records should require it, or a helper that does.
 
 ## Gotchas
 

@@ -17,10 +17,10 @@
 // blocks and silently dropped the inner one.
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
 const candidates = require('./candidates');
 const waits = require('./waits');
 const { stepKeyErrors } = require('./flow-validate');
+const { openBrowser, SAVED_PROFILE_HINT } = require('./browser');
 const { resolveSecrets } = require('./secrets');
 const { createChunkedWriter } = require('./output');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
@@ -32,7 +32,6 @@ const {
   MAX_DELAY_MS,
   SETTLE_TIMEOUT_MS,
   RESOLVE_WAIT_MS,
-  CHROMIUM_ARGS,
   CHUNK_BYTES_LIMIT,
   QUIET_MS,
   FIELD_WAIT_MS,
@@ -42,6 +41,10 @@ const {
   DOM_QUIET_MS,
   ITEM_QUIET_MS,
 } = require('./constants');
+
+// How long an `"optional": true` action step waits for its target before it is skipped,
+// unless the step states its own timeoutMs.
+const OPTIONAL_WAIT_MS = 2000;
 
 // Actions Playwright records that describe the recording session itself rather than
 // something to replay against a locator.
@@ -408,13 +411,27 @@ async function runAction(step, ctx) {
   const actingPage = scopeName === 'detail' ? detailPage : ctx.page;
   const urlBefore = actingPage.url();
 
-  const { locator, selector, candidateIndex } = await resolveTarget(ctx, step, scope, selectors, {
-    what: `${action.name} target`,
-    ariaSnapshot: step.ariaSnapshot || action.ariaSnapshot,
-    // Acting on an ambiguous locator would silently hit the wrong element.
-    preferUnique: true,
-    requireVisible: true,
-  });
+  // A step that opens or leaves a detail page cannot be skipped: the steps after it
+  // would act on the wrong page.
+  const optional = step.optional === true && !step.opensDetail && !step.returnsToList;
+  let target;
+  try {
+    target = await resolveTarget(ctx, step, scope, selectors, {
+      what: `${action.name} target`,
+      ariaSnapshot: step.ariaSnapshot || action.ariaSnapshot,
+      // Acting on an ambiguous locator would silently hit the wrong element.
+      preferUnique: true,
+      requireVisible: true,
+      // An optional target gets a short wait unless the step states its own.
+      waitMs: optional ? step.timeoutMs ?? Math.min(ctx.opts.resolveWaitMs, OPTIONAL_WAIT_MS) : undefined,
+    });
+  } catch (err) {
+    if (!optional || actingPage.isClosed()) throw err;
+    note(ctx, 'warnings', { type: 'optional-skipped', message: `optional step skipped: no visible ${action.name} target` });
+    ctx.stats.steps.push({ path: ctx.path, kind: 'action', action: action.name, status: 'skipped' });
+    return SKIPPED;
+  }
+  const { locator, selector, candidateIndex } = target;
 
   // The step that leads to a job's detail page. Preferred route: read the link's href and
   // open it in a NEW TAB, leaving the list page untouched so the loop can keep iterating.
@@ -1179,15 +1196,29 @@ async function runFlow(flow, options = {}) {
   stats._pending = [];
   stats._pendingBytes = 0;
 
-  let browser = null;
+  let session = null;
   let page = options.page ?? null;
 
   if (!page) {
-    const allArgs = [...CHROMIUM_ARGS, ...(options.chromiumArgs ?? [])];
-    browser = await chromium.launch({ headless: opts.headless, args: allArgs });
-    const context = await browser.newContext();
-    page = await context.newPage();
+    // A saved profile is used only when the caller names one (siteId, userDataDir or
+    // profile.dir) - see browser.js.
+    session = await openBrowser({
+      flow,
+      sitesDir: options.sitesDir,
+      siteId: options.siteId,
+      userDataDir: options.userDataDir,
+      browser: options.browser,
+      profile: options.profile,
+      headless: opts.headless,
+      extraArgs: options.chromiumArgs,
+    });
+    page = session.page;
   }
+
+  // Whether a failure may come from state the saved profile already holds. A caller that
+  // brought its own page says so itself.
+  const savedProfile = options.savedProfile ?? !!session?.profileDir;
+  let threw = false;
 
   try {
     activity.watch(page);
@@ -1212,9 +1243,11 @@ async function runFlow(flow, options = {}) {
     }
   } catch (err) {
     // handleError() above can itself reach the consecutive-failure limit.
+    threw = !err.fatal;
     if (!err.fatal) throw err;
     stats.aborted ??= err.message;
   } finally {
+    if (savedProfile && (threw || stats.aborted || stats.errors.length)) logWarn(SAVED_PROFILE_HINT);
     // Whatever never crossed a page boundary or hit the byte threshold still needs to
     // reach disk - including on an aborted run, so a kill mid-way through loses only
     // the current in-flight chunk rather than every row scraped so far.
@@ -1225,7 +1258,7 @@ async function runFlow(flow, options = {}) {
     delete stats._fallbackKeys;
     delete stats._noisySteps;
     activity.dispose();
-    if (browser) await browser.close().catch(() => {});
+    if (session) await session.close();
   }
 
   return stats;

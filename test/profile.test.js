@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { clearTrackingData } = require('../src/profile');
+const { clearTrackingData, defaultProfileDir, MARKER_FILE } = require('../src/profile');
 const { recordSite, sitePaths } = require('./helpers/temp-sites');
 
 // A minimal local page - these tests care about which profile dir a session launches
@@ -22,7 +22,6 @@ const PROFILE_TEST_SITE_IDS = [
 test.after(() => {
   for (const siteId of PROFILE_TEST_SITE_IDS) {
     fs.rmSync(sitePaths(siteId).dir, { recursive: true, force: true });
-    fs.rmSync(path.join(os.tmpdir(), `playright-profile-${siteId}`), { recursive: true, force: true });
   }
 });
 
@@ -79,6 +78,8 @@ test('clearTrackingData is a silent no-op against a profile dir that does not ex
 
 test('clearTracking: true wipes tracking data both before launch and after the session closes', async () => {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playright-profile-cleartest-'));
+  // Only a directory carrying omnihop's marker may be wiped.
+  fs.writeFileSync(path.join(profileDir, MARKER_FILE), '{}');
   // A "leftover from a previous session" marker, in a path clearTrackingData removes
   // wholesale. If the before-launch wipe runs, this must be gone by the time `drive`
   // gets to inspect the live session.
@@ -114,37 +115,22 @@ test('clearTracking: true wipes tracking data both before launch and after the s
   fs.rmSync(profileDir, { recursive: true, force: true });
 });
 
-test('persist: false launches against a fresh per-run temp dir, not the stable playright-profile-<id> dir, and removes it afterward', async () => {
+test('persist: false records without any saved profile', async () => {
   const siteId = '_test_profile_persist_false';
-  const stableDir = path.join(os.tmpdir(), `playright-profile-${siteId}`);
-  fs.rmSync(stableDir, { recursive: true, force: true });
-
-  let observedProfileDir = null;
 
   await recordSite({
     siteId,
     url: fixtureUrl,
     headless: true,
     persist: false,
-    drive: async () => {
-      const match = fs.readdirSync(os.tmpdir()).find((e) => e.startsWith(`playright-profile-${siteId}-`));
-      assert.ok(match, 'expected a uniquely-named ephemeral profile dir under os.tmpdir()');
-      observedProfileDir = path.join(os.tmpdir(), match);
-      assert.ok(fs.existsSync(observedProfileDir), 'the ephemeral profile dir should exist while the session is live');
-    },
+    drive: async () => {},
   });
 
-  assert.ok(observedProfileDir, 'drive should have observed an ephemeral profile dir');
-  assert.notStrictEqual(observedProfileDir, stableDir,
-    'persist: false must not reuse the stable playright-profile-<id> dir');
-  assert.ok(!fs.existsSync(observedProfileDir), 'the ephemeral profile dir should be removed once the run ends');
-  assert.ok(!fs.existsSync(stableDir), 'persist: false must not create the stable per-site dir either');
+  assert.ok(!fs.existsSync(defaultProfileDir(siteId)), 'persist: false must not create the per-site profile');
 });
 
-test('persist: true (default) uses the stable playright-profile-<id> dir and leaves it in place afterward', async () => {
+test('persist: true (default) uses ~/.omnihop/profiles/<id> and leaves it in place afterward', async () => {
   const siteId = '_test_profile_persist_true';
-  const stableDir = path.join(os.tmpdir(), `playright-profile-${siteId}`);
-  fs.rmSync(stableDir, { recursive: true, force: true });
 
   await recordSite({
     siteId,
@@ -153,15 +139,13 @@ test('persist: true (default) uses the stable playright-profile-<id> dir and lea
     drive: async () => {},
   });
 
-  assert.ok(fs.existsSync(stableDir), 'the stable per-site profile dir should exist and persist after the run');
-
-  fs.rmSync(stableDir, { recursive: true, force: true });
+  assert.ok(fs.existsSync(path.join(defaultProfileDir(siteId), 'Default')),
+    'the per-site profile should exist and persist after the run');
 });
 
-test('profile.dir, when set, is used as the launch directory instead of the stable per-site path', async () => {
+test('profile.dir, when set, is used as the launch directory instead of the per-site path', async () => {
   const siteId = '_test_profile_dir_override';
-  const stableDir = path.join(os.tmpdir(), `playright-profile-${siteId}`);
-  fs.rmSync(stableDir, { recursive: true, force: true });
+  const stableDir = defaultProfileDir(siteId);
   const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playright-custom-profile-'));
 
   await recordSite({

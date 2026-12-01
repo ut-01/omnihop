@@ -9,7 +9,7 @@
 // underlying modules (config resolution, display/Xvfb setup, output writing, run
 // records) - a library caller needs the exact same plumbing a CLI invocation gets, just
 // supplied via a function argument instead of a parsed flag. So the small handful of
-// helpers below (runFlowOptionsFrom, withPage, overrideTimes,
+// helpers below (runFlowOptionsFrom, overrideTimes,
 // resolveRequiresHeaded) are deliberate, parallel copies of cli.js's own - calling the
 // same src/*.js modules cli.js calls, never cli.js itself. Keep them in sync by hand if
 // cli.js's version of one of them changes; do not import cli.js to avoid the
@@ -17,7 +17,6 @@
 // must never pull in.
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
 
 const { recordSite, sitePaths: sitePathsFor, countSteps } = require('./src/record');
 const { verifyFlow } = require('./src/verify');
@@ -27,8 +26,8 @@ const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, reset
 const drift = require('./src/drift');
 const { probeRequiresHeaded } = require('./src/headless-probe');
 const { setLogFormat, setLogSiteId } = require('./src/log');
-const { CHROMIUM_ARGS } = require('./src/constants');
 const { ensureDisplay } = require('./src/display');
+const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
 const { loadConfig, resolveSitesDir } = require('./src/config');
 
 const REPO_ROOT = __dirname;
@@ -49,6 +48,7 @@ function configOverridesFrom(options = {}) {
     sitesDir: options.sitesDir,
     browser: {
       channel: options.browserChannel,
+      executablePath: options.executablePath,
       args: options.browserArgs,
       viewport: options.viewport,
       userAgent: options.userAgent,
@@ -64,6 +64,7 @@ function configOverridesFrom(options = {}) {
       persist: options.persist,
       clearTracking: options.clearTracking,
       dir: options.profileDir,
+      reuseForUnstamped: options.useSavedProfile,
     },
     timeouts: {
       resolveWaitMs: options.resolveWaitMs,
@@ -118,26 +119,10 @@ function runFlowOptionsFrom(config) {
     maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
     repeatMaxTimes: config.repeat.maxTimes,
-    chromiumArgs: config.browser.args,
+    browser: config.browser,
+    profile: config.profile,
+    sitesDir: resolveSitesDir(config),
   };
-}
-
-// A headed launch needs a real X display; see src/display.js and cli.js's identical
-// helper for the full reasoning. Duplicated here rather than imported from cli.js.
-async function withPage(headless, fn, displayArgs = {}, extraArgs = []) {
-  const displayHandle = headless ? { dispose: () => {} } : await ensureDisplay({ mode: displayArgs.display, screen: displayArgs.screen });
-  try {
-    const allArgs = [...CHROMIUM_ARGS, ...extraArgs];
-    const browser = await chromium.launch({ headless, args: allArgs });
-    try {
-      const context = await browser.newContext();
-      return await fn(await context.newPage());
-    } finally {
-      await browser.close().catch(() => {});
-    }
-  } finally {
-    displayHandle.dispose();
-  }
 }
 
 // Sets flow.requiresHeaded, either from an explicit override or from the "curl
@@ -197,20 +182,21 @@ async function record(options = {}) {
   const displayHandle = options.headless
     ? { dispose: () => {} }
     : await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
+  const snapshot = makeSnapshot();
   try {
-    const { flow, paths, warnings } = await recordSite({
+    const { flow, paths, warnings, savedProfile } = await recordSite({
+      snapshotTo: snapshot.dir,
       siteId,
       url,
       drive: options.drive,
       headless: options.headless ?? false,
       userDataDir: options.userDataDir,
-      viewport: options.viewport,
       clearTracking: config.profile.clearTracking,
       persist: config.profile.persist,
       dir: config.profile.dir,
       display: config.display.mode,
       screen: config.display.screen,
-      chromiumArgs: config.browser.args,
+      browser: config.browser,
       sitesDir: resolvedSitesDir,
     });
     resetBaseline({ siteId, siteDir: paths.dir });
@@ -226,6 +212,7 @@ async function record(options = {}) {
       artifactsDir: paths.failures,
       quality: config.quality,
       ...runFlowOptionsFrom(config),
+      ...selfVerifyLaunch({ siteId, savedProfile, snapshotDir: snapshot.dir }),
     });
 
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
@@ -238,6 +225,7 @@ async function record(options = {}) {
 
     return { flow, paths, warnings, verified: verifyResult.ok, verify: verifyResult, emittedPath };
   } finally {
+    snapshot.remove();
     displayHandle.dispose();
   }
 }
@@ -285,6 +273,8 @@ async function verify(options = {}) {
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
       quality: configWithFlow.quality,
+      siteId,
+      userDataDir: options.userDataDir,
       ...runFlowOptionsFrom(configWithFlow),
       ...output.runOptions,
     }));
@@ -324,9 +314,19 @@ async function play(options = {}) {
   // this site was auto-detected (or requiresHeaded'd, at record/verify time) as needing
   // headed mode - see src/headless-probe.js.
   const output = openOutput({ config: configWithFlow, siteId, siteDir: paths.dir, command: 'play' });
-  const { stats, fingerprint } = await guardOutput(output, () => withPage(options.headless ?? !flow.requiresHeaded, async (page) => {
+  const launch = {
+    flow,
+    sitesDir: resolvedSitesDir,
+    siteId,
+    userDataDir: options.userDataDir,
+    headless: options.headless ?? !flow.requiresHeaded,
+    browser: configWithFlow.browser,
+    profile: configWithFlow.profile,
+  };
+  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithFlow.display, async (page, { profileDir }) => {
     const runStats = await runFlow(flow, {
       page,
+      savedProfile: !!profileDir,
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
       ...runFlowOptionsFrom(configWithFlow),
@@ -334,7 +334,7 @@ async function play(options = {}) {
     });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }, { display: configWithFlow.display.mode, screen: configWithFlow.display.screen }, configWithFlow.browser.args));
+  }));
 
   const result = finishPlay({
     config: configWithFlow,

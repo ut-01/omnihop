@@ -115,6 +115,12 @@ async function verifyFlow(flow, options = {}) {
     maxDelayMs: options.maxDelayMs,
     resolveWaitMs: options.resolveWaitMs,
     chromiumArgs: options.chromiumArgs,
+    // Which browser to launch and which saved profile to open - see browser.js.
+    siteId: options.siteId,
+    sitesDir: options.sitesDir,
+    userDataDir: options.userDataDir,
+    browser: options.browser,
+    profile: options.profile,
     // Pass-through only - undefined when the caller (e.g. existing tests) doesn't know
     // about config.js, so runFlow's own ?? fallbacks to constants.js apply unchanged.
     settleTimeoutMs: options.settleTimeoutMs,

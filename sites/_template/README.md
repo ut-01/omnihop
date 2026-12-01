@@ -122,24 +122,49 @@ you get a per-step report.
 | `fingerprint.json` / `history.jsonl` | Selector match counts per run, for drift detection. |
 | `failures/` | Screenshot + HTML captured at the moment any step failed. |
 
-## Recording profile
+## Browser profile
 
-Every recording launches Chromium against a persistent profile dir, controlled by
-`omnihop.config.json`'s `profile` block (see `src/config.js`):
+`record`, `verify` and `play` open the same persistent browser profile, controlled by
+`omnihop.config.json`'s `profile` block (see `src/browser.js`):
 
 | Key | Default | Effect |
 |---|---|---|
-| `profile.persist` | `true` | `true` reuses the stable `os.tmpdir()/playright-profile-<id>` dir across recordings of this site. `false` launches against a fresh, uniquely-named temp dir that is deleted again once the run ends — nothing survives to the next recording. |
-| `profile.clearTracking` | `false` | When `true`, cookies/local storage/session storage/IndexedDB/preferences are wiped from the profile dir both *before* launch and again *after* the browser closes, so the session starts and ends logged-out. |
-| `profile.dir` | `null` | Overrides the profile directory entirely — e.g. pin it somewhere outside the OS temp dir so it survives a reboot that would otherwise clear `/tmp`. |
+| `profile.persist` | `true` | `true` uses `~/.omnihop/profiles/<id>` for every run of this site. `false` runs with no saved state at all. A profile left in the old `<tmp>/playright-profile-<id>` location is moved on first use. |
+| `profile.clearTracking` | `false` | Recording only. Wipes cookies/local storage/session storage/IndexedDB/preferences both *before* launch and again *after* the browser closes; the check that follows the recording then runs without the profile. `verify` and `play` never wipe. |
+| `profile.dir` | `null` | Uses this directory as the profile instead (even when `persist` is `false`). `~` is expanded. |
+| `profile.reuseForUnstamped` | `false` | Lets a flow without `profileVersion` use the saved profile (also `--use-saved-profile`). |
 
-**The tradeoff runs both ways.** Persisting the profile (the default) means a flow
-inherits cookies and session state across runs: fewer cookie-banner dismissals, fewer
-re-logins, and any auth state you established by hand keeps working. It also means a
-stale or poisoned session — an expired login, a consent choice the site later re-prompts
-for, a tracking cookie that changes what the site serves — can silently affect every
-subsequent recording or replay until someone notices and clears it by hand (or sets
-`clearTracking: true`, or `persist: false` for a clean slate every time).
+`profile.dir` and `profile.reuseForUnstamped` are accepted only from
+`~/.omnihop/config.json`, the environment, the command line or library options.
+
+A recording made with a saved profile stamps `"profileVersion": 1` on the flow. Without
+that stamp a replay runs with no saved state. The check that follows a recording runs on a
+throwaway copy of the profile taken before the recording started.
+
+One run at a time per profile: a `<profile>.lock` file guards it, and a second run stops
+with an error naming the holder. `<profile>/omnihop-profile.json` records which
+recordings folder and browser a profile belongs to; a mismatch is refused, and only
+directories carrying that marker (or empty ones) can be wiped.
+
+**The tradeoff runs both ways.** The saved profile (the default) means logins and consent
+choices carry from the recording into every replay. It also means a step recorded to log
+in or to dismiss a banner may find nothing to click on replay (mark it
+`"optional": true`, or set `persist: false`), and a stale session can affect every later
+run until it is cleared by hand (delete the profile directory, or record again with
+`clearTracking: true`). Cookies without an expiry date do not survive a browser
+restart.
+
+### `config` in flow.json
+
+A flow's own `config` object tunes that site (timeouts, `browser.locale`,
+`browser.userAgent`, `output.mode`, `profile.persist: false`, ...). It may **not** set
+`browser.args`, `browser.proxy`, `browser.executablePath`, `browser.channel`,
+`profile.dir`, `profile.persist: true`, `profile.clearTracking`,
+`profile.reuseForUnstamped`, `sitesDir` or `output.path`: a shared flow could use those
+to run a program, intercept traffic, write files or use saved logins, so `play`,
+`verify`, `config` and `validate` refuse it. The browser keys and `profile.dir` /
+`profile.reuseForUnstamped` are also refused in a project's `omnihop.config.json`; set
+them in `~/.omnihop/config.json`, a `REPLAYRIGHT_*` variable, or a command-line flag.
 
 ## Batch running many sites: `run --all` and `tags`
 
@@ -267,7 +292,10 @@ command-line setting:
 The toolbar's **Wait** button adds a `visible` or `hidden` `waitFor` to the action step
 recorded just before it; `changed` is written by hand. An `extract` step accepts
 `"optional": true` when the field may be empty in every row without making the data
-suspect.
+suspect. An `action` step accepts `"optional": true` when its target may be absent: it
+waits up to 2 seconds (or the step's `timeoutMs`) and is then skipped with an
+`optional-skipped` warning (its `waitFor`/`pauseMs` are skipped too). It is ignored on
+steps with `opensDetail` or `returnsToList`.
 
 A misspelt or unknown step key (`timeoutMS`, `waitfor`) is an error, in `validate` and
 before a run starts. So are a `timeoutMs` of `0`, a negative or non-numeric duration, and

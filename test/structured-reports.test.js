@@ -6,6 +6,7 @@
 // (execSync) for the play/verify runs under test - the thing that matters here is
 // exactly what a cron job or cloud agent would see on stdout and on disk, so going
 // through cli.js's real argv path (not calling its internals directly) is deliberate.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

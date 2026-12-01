@@ -5,6 +5,7 @@
 // record() is exercised through the same `drive` seam test/record.test.js uses, against
 // the same `paged` fixture - recording is otherwise the one part of this system that
 // cannot be tested without a person clicking things.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -156,7 +156,8 @@ Common options:
 | `--out <path>` | `play` and `verify`: where to write data. A `.json` ending gives JSON, otherwise CSV |
 | `--sites-dir <path>` | Where recordings are kept (default `./sites`) |
 | `--security=<path>` | Approvals file for secrets and local pages (default `~/.omnihop/security.json`) |
-| `--clear-tracking` | `record`: delete cookies and site storage before and after recording |
+| `--clear-tracking` | `record`: delete cookies and site storage before and after recording. Replay never deletes them |
+| `--use-saved-profile` | Use the saved logins for a flow that has no `profileVersion` |
 | `--display <auto\|off\|:N>`, `--screen <WxHxD>` | Linux machines without a screen: control the virtual display (Xvfb) |
 | `--disable-dev-shm-usage`, `--disable-gpu`, `--no-sandbox` | Extra browser switches for containers. Use `--no-sandbox` only if you must |
 | `--log <text\|json>` | Plain log lines, or one JSON object per line |
@@ -190,6 +191,11 @@ A misspelt or unknown step key stops `validate` and `play` with a message.
 
 A field step (`extract`) also accepts `"optional": true`: the field may be empty in every
 row without making the data suspect.
+
+An `action` step accepts `"optional": true` too, for something that is not always there,
+such as a cookie banner: if its element does not appear within 2 seconds (or the step's
+`timeoutMs`), the step is skipped with a note. It has no effect on the click that opens or
+leaves an item's own page.
 
 ### Passwords and other secrets
 
@@ -303,12 +309,28 @@ using its first choice of selector. `play` warns when a flow has never passed.
 
 Settings are applied in this order, and later ones win:
 
-1. Built-in defaults
+1. Built-in defaults, then your `~/.omnihop/config.json`
 2. `omnihop.config.json` (searched for in the current folder, then the folders above it)
 3. Environment variables
 4. The `config` object inside a site's `flow.json`
 5. Command-line options
 6. Keys on an individual step
+
+A `flow.json` or a project's `omnihop.config.json` may come from someone else, so some
+settings are refused there:
+
+| Setting | `flow.json` | `omnihop.config.json` |
+|---|---|---|
+| `browser.executablePath`, `browser.channel`, `browser.args`, `browser.proxy`, `profile.dir`, `profile.reuseForUnstamped` | refused | refused |
+| `sitesDir`, `output.path`, `profile.clearTracking` | refused | allowed |
+| `profile.persist` | only `false` | allowed |
+
+Put the refused ones in your own `~/.omnihop/config.json` (it holds `browser` and
+`profile` settings, and applies under the project file), in an environment variable, on
+the command line where an option exists, or in library options. This also applies to a
+config file named with `REPLAYRIGHT_CONFIG_PATH`. A path may start with `~`; a relative
+one is resolved against `~/.omnihop` in the user file and against the current folder
+elsewhere.
 
 Each setting has one environment variable, made from its name: `timeouts.settleMs` becomes
 `REPLAYRIGHT_TIMEOUTS_SETTLE_MS`. `REPLAYRIGHT_CONFIG_PATH` points to a specific config
@@ -330,20 +352,54 @@ file.
 | `output.dedupeKey` | none | Field names that identify a row in `append` mode |
 | `quality.strict` | `true` | Strict data quality checking |
 | `quality.maxRowDropRatio` | `0.5` | Row drop that makes data suspect |
+| `browser.executablePath` | none | Run another Chromium-based browser, such as Brave |
+| `browser.channel` | none | A Playwright browser channel, such as `msedge` |
 | `browser.args` | `[]` | Extra browser switches |
+| `browser.viewport` | none | `{ "width": 1280, "height": 720 }` |
+| `browser.userAgent`, `browser.locale`, `browser.timezoneId` | none | What the browser tells the website |
+| `browser.proxy` | none | `{ "server": "http://host:port", "username": "...", "password": "..." }` |
 | `display.mode`, `display.screen` | `auto`, `1920x1080x24` | Virtual display on Linux |
-| `profile.persist` | `true` | Keep the browser profile between recordings |
-| `profile.clearTracking` | `false` | Delete cookies and storage around a recording |
-| `profile.dir` | none | Folder for the recording profile |
+| `profile.persist` | `true` | Keep logins and cookies between runs |
+| `profile.clearTracking` | `false` | Recording only: delete cookies and storage before and after |
+| `profile.dir` | none | Folder to use as the browser profile |
+| `profile.reuseForUnstamped` | `false` | Use the saved profile for flows recorded without one |
 | `log.format` | `text` | `text` or `json` |
+
+## Browser and logins
+
+`record`, `verify` and `play` open the same saved browser profile for a site, kept in
+`~/.omnihop/profiles/<id>`. Log in or close a cookie banner while recording, and the
+replay starts that way. The folder holds your session cookies, so treat it like a
+password. Profiles from older versions (in the system's temporary folder) are moved there
+the first time they are used.
+
+- A newly recorded flow is marked with `profileVersion`, which lets replay use the saved
+  profile. A flow without it (recorded before this, or with `profile.persist` off)
+  replays in a fresh browser. To use the saved profile anyway, record it again, pass
+  `--use-saved-profile`, or set `profile.reuseForUnstamped`.
+- The check right after recording runs on a temporary copy of the profile as it was
+  before you started, so the steps that log in or close a banner still work there.
+- On later replays you are already logged in, so those steps may find nothing. Add
+  `"optional": true` to them in `flow.json`, or set `profile.persist` to `false`.
+- Cookies that a website sets to expire when the browser closes are not kept.
+- `--clear-tracking` and `profile.clearTracking` apply to recording only. A replay never
+  deletes your logins. Only a folder omnihop created (or an empty one) is ever wiped, and
+  the log says what was removed.
+- Only one run can use a profile at a time. A second one stops with a message saying which
+  process holds it. A run that was killed on another machine or container keeps its lock
+  for 24 hours unless you delete the lock file.
+- A site's profile belongs to one recordings folder. Another folder using the same id is
+  refused; after moving a project, delete `omnihop-profile.json` in the profile to hand it
+  over. Ids that differ only by upper and lower case cannot both have a profile.
+- To use Brave, set `browser.executablePath` (on macOS,
+  `/Applications/Brave Browser.app/Contents/MacOS/Brave Browser`) in
+  `~/.omnihop/config.json`. A profile can only be reopened by the browser that created it.
+- Runs with a saved profile use the full Chromium that `npx playwright install chromium`
+  installs, hidden or visible. A hidden browser still calls itself `HeadlessChrome`; if a
+  website drops the login because of that, set `browser.userAgent`.
 
 ## Not supported yet
 
-- **Logins at replay.** Every replay starts with a fresh browser. Cookies and logins saved
-  while recording are not used. The `profile.*` settings affect recording only.
-- **Browser settings at replay.** `browser.channel`, `browser.viewport`,
-  `browser.userAgent`, `browser.locale`, `browser.timezoneId` and `browser.proxy` are
-  accepted in the config but not applied. Only `browser.args` is.
 - **Extra tabs opened by the website** during recording are not replayed.
 - **Pop-up dialogs that block the page** (an HTML `<dialog>` opened as modal) also block the
   omnihop toolbar. Close the dialog to use the toolbar again; you cannot pick elements
@@ -368,7 +424,8 @@ docker run --rm -v "$PWD/sites:/app/sites" omnihop:latest play --id=example
 ```
 
 The mounted folder must be writable by the container's user, so that output and history
-survive the container.
+survive the container. Saved logins live in `~/.omnihop/profiles` inside the container;
+mount that folder too if replays need them.
 
 ## Using it from Node
 
@@ -397,6 +454,7 @@ Information reaches omnihop in three ways:
 | Path | Contents |
 |---|---|
 | `src/record.js` | Runs the recording session |
+| `src/browser.js`, `src/profile.js` | Starts the browser and manages saved profiles |
 | `src/ui/`, `src/ui-bundle.js` | The toolbar and element picker that run inside the page |
 | `src/ir.js` | Turns the recording into `flow.json` |
 | `src/interpret.js` | Replays `flow.json` |

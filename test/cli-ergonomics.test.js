@@ -1,4 +1,5 @@
 // cli-ergonomics.test.js - tests for CLI usability features like init, --sites-dir
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

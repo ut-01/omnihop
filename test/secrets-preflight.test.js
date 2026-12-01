@@ -4,6 +4,7 @@
 // test/exit-codes.test.js) so the preflight check in cli.js's cmdPlay/cmdVerify is
 // exercised end-to-end, not just interpret.js's per-step resolution (see
 // test/secrets.test.js for that).
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

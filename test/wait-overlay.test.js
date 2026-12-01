@@ -1,5 +1,6 @@
 // The "Wait" button in a real browser: button -> panel -> pick -> waitFor in flow.json,
 // with none of the toolbar's own clicks leaking into the flow.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
