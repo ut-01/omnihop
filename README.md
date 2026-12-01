@@ -403,6 +403,11 @@ Flows that only visit `http` and `https` pages and use no placeholders need no c
 - When a step fails inside a loop, a screenshot and the page's HTML are saved in
   `sites/<id>/failures/`.
 
+A list that only collects fields is copied from the page in one step, so a table that re-sorts
+or refreshes while being read cannot lose rows or mix up their values. A list with clicks for
+each item is read one item at a time; each is found again by its text if it moved, and the run
+fails (`LIST_CHANGED`) if it disappeared.
+
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
 up to three times, with a `page-retry` warning.
 
@@ -446,6 +451,11 @@ failing until fixed. Every run is also logged in `history.jsonl`.
 Pages and branches are compared only between runs with the same `--times`. The previous good
 output is kept. If the new result is correct, run `omnihop accept --id=<id>` to approve it as
 the new baseline.
+
+A page of a paginated list that has fewer rows than the other full pages, or than full pages
+had in earlier runs, fails the run (`short-page`); the last page is not judged. If the site
+really changed, or the list's pages naturally differ, run `accept` once: a list approved with
+differing page sizes is not judged by page again.
 
 ## Exit codes
 

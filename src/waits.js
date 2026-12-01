@@ -430,6 +430,8 @@ async function waitForState(page, { selector, state, before }, timeoutMs) {
 }
 
 module.exports = {
+  identityColumns,
+  rowKeys,
   createActivityTracker,
   markActivity,
   waitForQuiet,

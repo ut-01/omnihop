@@ -179,6 +179,8 @@ async function verifyFlow(flow, options = {}) {
     conditional: stats.conditionalFields,
     reads: stats.fieldReads,
     occasional: occasionalKeys(flow.steps),
+    // A failed step explains a short page by itself.
+    pageRows: stats.aborted || stats.errors.length ? undefined : stats.pageRows,
   });
   const quality = evaluateQuality(profile, null, options.quality, { branches: stats.branches });
 

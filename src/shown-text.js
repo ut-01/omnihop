@@ -25,4 +25,4 @@ const shownText = async (locator, options) => (await locator.evaluate(inPage, un
 // Every match, without waiting - like locator.allInnerTexts().
 const shownTexts = async (locator) => (await locator.evaluateAll(inPage)).map((text) => text.trim());
 
-module.exports = { shownText, shownTexts };
+module.exports = { shownText, shownTexts, inPage };

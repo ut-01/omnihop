@@ -276,6 +276,13 @@ don't "simplify" them away):
   wrong row.
 - `foreach` re-resolves parent *and* items every iteration; nothing is cached, because any
   navigation in the body detaches the handles and can even change which candidate wins.
+- A `foreach` whose steps only extract is copied in one page-side call (`table-read.js`) and
+  processed from the copy; per-cell reads of a live table lost rows and mixed their values.
+  It falls back to row-by-row reading for selectors `querySelectorAll` cannot take and for
+  shadow roots. Its candidate choice must stay the same as `candidates.resolve()`'s `forRead`.
+  Other lists re-find each row by identity (`findRow`) before acting on it.
+- `quality.js#checkPageSizes` fails a short non-final page. A list approved with differing page
+  sizes stores `full: null`, which is sticky.
 - `foreach` breaks out with a `list-reset` warning when the list shrinks below the current
   index, instead of iterating indexes that no longer exist.
 - `opensDetail` prefers reading the link's `href` and opening a **new tab**, so the list

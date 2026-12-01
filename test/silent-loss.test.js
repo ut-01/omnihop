@@ -501,11 +501,13 @@ test('fewer pages than the last good run is suspect, within a configurable limit
   }
 ));
 
-test('any row drop is reported as a warning', () => withSite(
+test('pages that all get shorter are suspect, however small the loss', () => withSite(
   [paged(cards(TITLE()))],
   async (site) => {
     await passes(site);
-    const result = await passes(site, { rows: 4 });
+    const result = await site.run({ rows: 4 });
+    assert.strictEqual(result.exitCode, 15, result.reasons.join('; '));
+    assert.match(result.reasons.join('; '), /page 1 had 4, page 2 had 4 row\(s\); earlier good runs had 5/);
     const warning = result.quality.issues.find((i) => i.code === 'row-drop-warning');
     assert.match(warning.message, /15 -> 12/);
   }

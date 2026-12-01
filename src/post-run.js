@@ -304,7 +304,11 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
     ? { status: null, issues: [] }
     : drift.classifyDrift(compared, fingerprint);
 
+  // Pages and branches are judged only for a complete run (a failed step explains the
+  // difference by itself).
+  const complete = !stats.aborted && !stats.errors?.length;
   const rows = buildProfile(stats.records, collectExtractKeys(flow.steps), {
+    pageRows: complete ? stats.pageRows : undefined,
     emptyRecordsSkipped: stats.emptyRecordsSkipped,
     times,
     optional: optionalKeys(flow.steps),
@@ -313,9 +317,7 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
     occasional: occasionalKeys(flow.steps),
   });
   const profile = rows && { ...rows, repeatIterations: stats.repeatIterations };
-  // Pages and branches are judged only for a complete run (a failed step explains the
-  // difference by itself), and compared only with a good run made with the same --times.
-  const complete = !stats.aborted && !stats.errors?.length;
+  // Compared only with a good run made with the same --times.
   const previousTimes = previous?.times ?? previous?.quality?.times ?? null;
   const comparable = complete && !!previous && previousTimes === (times ?? null);
   const quality = stats.emptyList

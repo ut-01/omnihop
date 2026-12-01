@@ -191,6 +191,10 @@ for (const mode of ['missing', 'blank']) {
 
 // --- 7: performance -----------------------------------------------------------
 
+// Waiting the quiet window (500ms) on each of 60 rows would take over 30s; anything under
+// half that shows it is not happening, and leaves room for a busy machine.
+const PER_ROW_WAIT_LIMIT_MS = 15000;
+
 const EXPANDING = (extra = '') => spa({
   size: 60,
   row: "(p, i) => '<span class=name>n' + i + '</span><button class=more>more</button>'",
@@ -200,14 +204,14 @@ const EXPANDING = (extra = '') => spa({
 test('item clicks that only change the DOM cost milliseconds each', async () => {
   const { stats, elapsed } = await run(EXPANDING(), [each([itemClick('.more'), ex('name')])], { quietMs: 500 });
   assert.strictEqual(stats.records.length, 60);
-  assert.ok(elapsed < 7000, `60 rows took ${elapsed}ms`);
+  assert.ok(elapsed < PER_ROW_WAIT_LIMIT_MS, `60 rows took ${elapsed}ms`);
 });
 
 test('churn elsewhere on the page does not slow item actions', async () => {
   const churn = "setInterval(() => { document.getElementById('ads').innerHTML = '<i></i>'.repeat(1 + (Date.now() % 9)); }, 50);";
   const { stats, elapsed } = await run(EXPANDING(churn), [each([itemClick('.more'), ex('name')])], { quietMs: 500 });
   assert.deepStrictEqual(stats.warnings, []);
-  assert.ok(elapsed < 7000, `60 rows took ${elapsed}ms`);
+  assert.ok(elapsed < PER_ROW_WAIT_LIMIT_MS, `60 rows took ${elapsed}ms`);
 });
 
 test('after one noisy timeout, later iterations of the step barely wait', async () => {

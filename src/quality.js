@@ -59,7 +59,7 @@ function occasionalKeys(steps) {
 // `reads` is its account of how each field was read, { key: { fallback, positional,
 // ambiguous, unresolved } }; `occasional` is occasionalKeys().
 function buildProfile(records, fieldKeys, {
-  emptyRecordsSkipped = 0, times, optional = [], conditional = {}, reads = {}, occasional = [],
+  emptyRecordsSkipped = 0, times, optional = [], conditional = {}, reads = {}, occasional = [], pageRows = {},
 } = {}) {
   if (!fieldKeys?.length) return null;
   const rows = records || [];
@@ -97,7 +97,47 @@ function buildProfile(records, fieldKeys, {
     }
   }
 
-  return { rowCount: rows.length, emptyRecordsSkipped, times: times ?? null, fields, identicalColumns };
+  const lists = Object.fromEntries(Object.entries(pageRows).map(([path, pages]) => [path, pageSizes(pages)]));
+
+  return { rowCount: rows.length, emptyRecordsSkipped, times: times ?? null, fields, identicalColumns, lists };
+}
+
+// Every page but the last that gave rows: the ones expected to be full.
+function fullPages(pages) {
+  let end = pages.length;
+  while (end && !pages[end - 1]) end -= 1;
+  return pages.slice(0, Math.max(0, end - 1));
+}
+
+// What a list's page size is: a number when at least two full pages all have it, null when
+// they differ, absent when there are too few to tell.
+function pageSizes(pages) {
+  const full = fullPages(pages);
+  if (full.length < 2) return { pages };
+  return { pages, full: full.every((n) => n === full[0]) ? full[0] : null };
+}
+
+// A page shorter than the others is rows that never arrived. Judged against the size the
+// good runs showed, else against what most of this run's pages agree on. A list whose
+// accepted runs had pages of differing sizes (full: null) is not judged.
+function checkPageSizes(profile, baseline, fail) {
+  for (const [path, now] of Object.entries(profile.lists ?? {})) {
+    const before = baseline?.lists?.[path]?.full;
+    if (before === null) continue;
+    const pages = fullPages(now.pages);
+    let usual = before;
+    let source = 'earlier good runs had';
+    if (usual === undefined) {
+      const times = (size) => pages.filter((n) => n === size).length;
+      [usual] = [...new Set(pages)].sort((a, b) => times(b) - times(a) || b - a);
+      if (!(times(usual) >= 2 && times(usual) > pages.filter((n) => n < usual).length)) continue;
+      source = 'the other full pages have';
+    }
+    const short = pages.map((rows, i) => ({ rows, page: i + 1 })).filter(({ rows }) => rows < usual);
+    if (!short.length) continue;
+    const named = short.slice(0, 5).map(({ rows, page }) => `page ${page} had ${rows}`).join(', ');
+    fail('short-page', `list ${path}: ${named}${short.length > 5 ? ', ...' : ''} row(s); ${source} ${usual}`);
+  }
 }
 
 // What about the way a field was read makes its values doubtful.
@@ -222,6 +262,7 @@ function evaluateQuality(profile, baseline, options = {}, run = {}) {
       checkReads(profile, baseline, fail);
       checkVanished(profile, baseline, fail);
       checkRowCount(profile, baseline, options.maxRowDropRatio ?? DEFAULT_MAX_ROW_DROP_RATIO, { fail, warn });
+      checkPageSizes(profile, baseline, fail);
     }
   }
 
@@ -296,7 +337,15 @@ function nextBaseline(profile, previous) {
   if (!profile) return previous;
   const sameShape = !!previous && (previous.times ?? null) === profile.times;
   const earlier = sameShape ? previous.recent ?? [summary(previous)] : [];
-  return { ...profile, recent: [...earlier, summary(profile)].slice(-RECENT_RUNS) };
+  // A list once approved with differing page sizes stays unjudged, and a run too short to
+  // show a size leaves the known one.
+  const lists = { ...previous?.lists };
+  for (const [path, now] of Object.entries(profile.lists ?? {})) {
+    const known = lists[path]?.full;
+    const full = known === null || now.full === undefined ? known : now.full;
+    lists[path] = { ...now, ...(full !== undefined && { full }) };
+  }
+  return { ...profile, lists, recent: [...earlier, summary(profile)].slice(-RECENT_RUNS) };
 }
 
 function summary(profile) {

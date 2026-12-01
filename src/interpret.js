@@ -30,6 +30,9 @@ const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./pol
 const { assertLanded, gotoAllowed } = require('./security');
 const { watchPageEvents } = require('./browser-events');
 const { shownText, shownTexts } = require('./shown-text');
+const {
+  readsOnly, copyList, readCell, selectorsOf, snapshotNow,
+} = require('./table-read');
 const { createChunkedWriter } = require('./output');
 const { walkSteps, inlineBranches } = require('./steps');
 const { evaluateCondition, describeCondition } = require('./condition');
@@ -102,6 +105,9 @@ function newStats() {
     fieldReads: Object.create(null),
     // The repeats whose advance step sits inside an if and never ran.
     advancesNeverRun: [],
+    // Per list a repeat pages through: how many rows each page gave. See quality.js.
+    // No prototype, as for conditionalFields below.
+    pageRows: Object.create(null),
     // Files the pages handed over, as { name, path, bytes }.
     downloads: [],
     // Per field extracted inside an if branch: see quality.js#buildProfile.
@@ -437,8 +443,9 @@ async function revealByHover(scope, selectors) {
 
 // Failures that are about the moment rather than the flow: the network (a machine just
 // woken for a scheduled run), or a server that is briefly overloaded.
-// The first alternative is the browser's error page for the last attempt arriving late.
-const TRANSIENT_NETWORK = /interrupted by another navigation to "chrome-error:|net::ERR_(CONNECTION_\w+|TIMED_OUT|NETWORK_\w+|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_\w+|QUIC_\w+)/;
+// The first alternative is the browser still busy with the last attempt (its error page, or
+// its own reload) when the next one starts.
+const TRANSIENT_NETWORK = /interrupted by another navigation|net::ERR_(CONNECTION_\w+|TIMED_OUT|NETWORK_\w+|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_\w+|QUIC_\w+)/;
 const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
 const LOAD_ATTEMPTS = 3;
 
@@ -1323,6 +1330,115 @@ async function warnIfTruncated(step, ctx, times, turned) {
   });
 }
 
+// One row per iteration, pre-seeded with every field this foreach tags so the column set
+// stays identical across rows even when the body errors out partway through. `null` when
+// the body extracts nothing - no row is pushed.
+function prepareRow(iterCtx, fieldKeys) {
+  iterCtx.record = fieldKeys.length ? Object.fromEntries(fieldKeys.map((k) => [k, null])) : null;
+  iterCtx.reads = fieldKeys.length ? {} : null;
+}
+
+// Pushed whether or not the iteration succeeded - a row with some fields still null
+// (because the body errored before reaching them) is more useful to a caller than a
+// silently missing row. A row that is null across every field, though, carries nothing at
+// all (see isEmptyRecord) and is only counted, so a run's report can still say how many
+// were swept aside.
+function emitRow(ctx, iterCtx, branchKeys) {
+  if (!iterCtx.record) return;
+  const empty = isEmptyRecord(iterCtx.record);
+  // Dropped rows too: a field found nowhere on a row is part of how it was read.
+  tallyReads(ctx.stats.fieldReads, iterCtx.reads);
+  for (const key of branchKeys) {
+    const tally = ctx.stats.conditionalFields[key] ||= { ran: 0, skipped: 0, skippedRows: 0 };
+    const ran = iterCtx.applied.has(key);
+    tally[ran ? 'ran' : 'skipped'] += 1;
+    if (!ran && !empty) tally.skippedRows += 1;
+  }
+  if (empty) {
+    ctx.stats.emptyRecordsSkipped += 1;
+    return;
+  }
+  // Redacted here, before the row can reach the caller or the disk.
+  const row = ctx.opts.secrets.redactDeep(iterCtx.record);
+  const hidden = Object.values(row).filter((cell) => JSON.stringify(cell)?.includes('[redacted:')).length;
+  ctx.stats.redactedCells += hidden;
+  ctx.stats.redactedRows += hidden ? 1 : 0;
+  ctx.stats.records.push(row);
+  ctx.stats._pending.push(row);
+  ctx.stats._pendingBytes += JSON.stringify(row).length;
+  maybeFlushChunk(ctx.stats, ctx.opts);
+}
+
+// A row of a copied list (table-read.js): what runExtract records, from the copy.
+function readCopiedRow(steps, row, iterCtx) {
+  steps.forEach((step, j) => {
+    const ctx = { ...iterCtx, path: `${iterCtx.path}${j}:` };
+    const selectors = selectorsOf(step);
+    const cell = readCell(row.cells[j], selectors);
+    ctx.record[step.key] = cell ? cell.text : null;
+    if (!cell) {
+      ctx.reads[step.key] = { unresolved: true };
+      note(ctx, 'warnings', {
+        type: 'extract-unresolved',
+        message: `field "${step.key}" could not be resolved; writing null (none of `
+          + `${selectors.map((s) => JSON.stringify(s)).join(', ')} matched)`,
+      });
+      ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, status: 'null' });
+      return;
+    }
+    const { selector, candidateIndex } = cell;
+    if (candidateIndex > 0) {
+      onFallbackFor(ctx)({
+        what: `field "${step.key}"`, selector, candidateIndex,
+        reason: `primary candidate ${JSON.stringify(selectors[0])} does not match exactly one element`,
+      });
+    }
+    ctx.reads[step.key] = {
+      fallback: candidateIndex > 0 ? selector : null,
+      positional: cell.positional,
+      ambiguous: cell.ambiguous,
+    };
+    ctx.stats.actions += 1;
+    ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, selector, candidateIndex, status: 'ok' });
+  });
+}
+
+// What each row was called when the list was first read.
+function rowIdentity(snapshot, volatile) {
+  const columns = waits.identityColumns(snapshot, null, volatile);
+  const keys = waits.rowKeys(snapshot, columns);
+  const seen = new Map();
+  for (const key of keys) seen.set(key, (seen.get(key) || 0) + 1);
+  return { columns, keys, known: seen };
+}
+
+// Where row `i` of the first read is now. A list with clicks per row is read one row at a
+// time, and may re-sort or lose rows meanwhile: going by position would then read one row
+// twice and another never. Returns null when the row has gone and another of the list's
+// rows stands in its place.
+async function findRow(ctx, items, i, { columns, keys, known }, fieldSteps) {
+  const wanted = keys[i];
+  // Rows that look alike cannot be told apart: they are taken by position.
+  if (!wanted || known.get(wanted) > 1) return i;
+  let current;
+  try {
+    current = await snapshotNow(items.locator, fieldSteps) ?? await waits.readList(items.locator, fieldSteps);
+  } catch {
+    return i; // mid re-render: the steps themselves will wait, or fail
+  }
+  // A field missing from some row shifts the values beside it: nothing to compare then.
+  if (columns.some((c) => current.columns[c]?.length !== current.count)) return i;
+  const now = waits.rowKeys(current, columns);
+  if (now[i] === wanted) return i;
+  const moved = now.map((key, at) => (key === wanted ? at : null)).filter((at) => at !== null);
+  if (moved.length) return moved.sort((a, b) => Math.abs(a - i) - Math.abs(b - i))[0];
+  // Past the end: the caller reports the shorter list.
+  if (i >= now.length) return i;
+  if (known.has(now[i])) return null;
+  note(ctx, 'warnings', { type: 'row-changed', message: 'this row changed after the list was first read' });
+  return i;
+}
+
 async function runForeach(step, ctx) {
   // Resolved fresh every iteration, never cached: any navigation inside the body
   // detaches every handle from the previous document. Playwright locators are lazy,
@@ -1370,7 +1486,26 @@ async function runForeach(step, ctx) {
         + 'raise this step\'s "timeoutMs" or timeouts.settleMs',
     });
   }
+  // A list that is only read is copied whole, at one instant: see table-read.js.
+  const copy = first.snapshot.count && readsOnly(step.body)
+    ? await copyList(() => resolveItems(ctx, { polling: true }), step.body, {
+      atLeast: first.snapshot.count,
+      quietMs: ctx.opts.quietMs,
+      resolveWaitMs: ctx.opts.resolveWaitMs,
+      settleTimeoutMs: ctx.opts.settleTimeoutMs,
+    })
+    : null;
+  if (copy?.shrank) {
+    note(ctx, 'warnings', {
+      type: 'list-shrank',
+      message: `list went from ${first.snapshot.count} to ${copy.rows.length} item(s) while being read`,
+    });
+  }
+  if (copy) first.snapshot = copy.snapshot;
   const total = first.snapshot.count;
+  const pageRows = !nested && ctx.foreachProgress
+    ? (ctx.stats.pageRows[ctx.path.replace(/\[\d+\]/g, '[*]')] ||= [])
+    : null;
 
   if (step.expectedCount && total !== step.expectedCount) {
     note(ctx, 'warnings', {
@@ -1379,11 +1514,13 @@ async function runForeach(step, ctx) {
     });
   }
   if (total === 0) {
+    pageRows?.push(0);
     note(ctx, 'warnings', { type: 'empty-foreach', message: 'foreach matched 0 items; body will not run' });
     return;
   }
 
-  logInfo(`${ctx.path}foreach: ${total} item(s) via ${JSON.stringify(first.items.selector)}`, { path: ctx.path });
+  const itemSelector = copy?.selector ?? first.items.selector;
+  logInfo(`${ctx.path}foreach: ${total} item(s) via ${JSON.stringify(itemSelector)}`, { path: ctx.path });
 
   // Pre-seed every iteration's row with the flow's own field keys, in the order they
   // were tagged. This is what keeps CSV columns consistent even when a step earlier in
@@ -1443,12 +1580,23 @@ async function runForeach(step, ctx) {
     if (!prev || todo.length > 0) ctx.noNewItems.sawNew = true;
   }
 
+  pageRows?.push(todo.length);
+
   const fieldState = { missing: new Map(), blank: new Map() };
+  const identity = copy ? null : rowIdentity(first.snapshot, volatile);
 
   for (const i of todo) {
     const iterCtx = {
       ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState, acted: { value: false }, applied: new Set(),
     };
+
+    if (copy) {
+      prepareRow(iterCtx, fieldKeys);
+      readCopiedRow(step.body, copy.rows[i], iterCtx);
+      ctx.stats.foreachIterations += 1;
+      emitRow(ctx, iterCtx, branchKeys);
+      continue;
+    }
 
     let items;
     try {
@@ -1459,10 +1607,19 @@ async function runForeach(step, ctx) {
       break;
     }
 
+    const at = await findRow(iterCtx, items, i, identity, fieldSteps);
+    if (at === null) {
+      const err = new Error('this row disappeared while the list was being read, so it was not collected');
+      err.code = 'LIST_CHANGED';
+      recordStepError(iterCtx, err);
+      await handleError(iterCtx, err, `foreach-${i}`);
+      continue;
+    }
+
     // The classic failure: the body navigated into a detail view and coming back
     // reset the list (losing "load more" progress, or re-rendering from page 1).
     // Detect and say so, rather than iterating stale indexes in silence.
-    if (items.count <= i) {
+    if (items.count <= at) {
       note(iterCtx, 'warnings', {
         type: 'list-reset',
         message: `list shrank from ${total} to ${items.count} item(s) - a navigation in the body likely reset it; stopping this foreach at item ${i}`,
@@ -1470,16 +1627,11 @@ async function runForeach(step, ctx) {
       break;
     }
 
-    iterCtx.item = items.locator.nth(i);
+    iterCtx.item = items.locator.nth(at);
     // Shared by reference so a step can hand the detail tab to the steps after it.
     // Per-iteration, so one item's tab can never leak into the next.
     iterCtx.detailRef = { page: null, ownTab: false };
-    // One row per iteration, pre-seeded with every field this foreach tags so the
-    // column set stays identical across rows even when the body errors out partway
-    // through (see the comment above `fieldKeys`). `null` foreach (no extract steps
-    // anywhere in the body) - nothing accumulates and nothing is pushed below.
-    iterCtx.record = hasFields ? Object.fromEntries(fieldKeys.map((k) => [k, null])) : null;
-    iterCtx.reads = hasFields ? {} : null;
+    prepareRow(iterCtx, fieldKeys);
 
     try {
       await runSteps(step.body, iterCtx);
@@ -1494,36 +1646,7 @@ async function runForeach(step, ctx) {
       if (iterCtx.detailRef.ownTab) {
         await iterCtx.detailRef.page.close().catch(() => {});
       }
-      // Pushed regardless of whether the iteration succeeded - a row with some fields
-      // still null (because the body errored before reaching them) is more useful to a
-      // caller than a silently missing row. A row that is null across every field,
-      // though, carries nothing at all (see isEmptyRecord) and is dropped rather than
-      // written out - only counted, so a run's report can still say how many were
-      // swept aside.
-      if (iterCtx.record) {
-        const empty = isEmptyRecord(iterCtx.record);
-        // Dropped rows too: a field found nowhere on a row is part of how it was read.
-        tallyReads(ctx.stats.fieldReads, iterCtx.reads);
-        for (const key of branchKeys) {
-          const tally = ctx.stats.conditionalFields[key] ||= { ran: 0, skipped: 0, skippedRows: 0 };
-          const ran = iterCtx.applied.has(key);
-          tally[ran ? 'ran' : 'skipped'] += 1;
-          if (!ran && !empty) tally.skippedRows += 1;
-        }
-        if (empty) {
-          ctx.stats.emptyRecordsSkipped += 1;
-        } else {
-          // Redacted here, before the row can reach the caller or the disk.
-          const row = ctx.opts.secrets.redactDeep(iterCtx.record);
-          const hidden = Object.values(row).filter((cell) => JSON.stringify(cell)?.includes('[redacted:')).length;
-          ctx.stats.redactedCells += hidden;
-          ctx.stats.redactedRows += hidden ? 1 : 0;
-          ctx.stats.records.push(row);
-          ctx.stats._pending.push(row);
-          ctx.stats._pendingBytes += JSON.stringify(row).length;
-          maybeFlushChunk(ctx.stats, ctx.opts);
-        }
-      }
+      emitRow(ctx, iterCtx, branchKeys);
     }
   }
 
