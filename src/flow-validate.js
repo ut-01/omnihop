@@ -8,7 +8,8 @@
 const { WAIT_FOR_STATES, CONDITION_TYPES, MAX_IF_DEPTH } = require('./constants');
 const { childLists } = require('./steps');
 
-const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert', 'if', 'call']);
+const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert', 'if', 'call', 'wait', 'scroll']);
+const SCROLL_TARGETS = ['top', 'bottom', 'element'];
 const SCOPES = ['page', 'item', 'detail'];
 const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate', 'goBack']);
 const KNOWN_ACTION_NAMES = new Set(['click', 'check', 'uncheck', 'fill', 'press', 'select', 'hover', ...PAGE_LEVEL_ACTIONS]);
@@ -35,9 +36,11 @@ const STEP_KEYS = {
   extract: [...TARGET_KEYS, 'key', 'optional'],
   assert: [...TARGET_KEYS, 'check', 'message'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
-  foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'statedCount', 'scroll', 'shortPages', 'body'],
+  foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'statedCount', 'scroll', 'shortPages', 'minCount', 'body'],
   if: ['scope', 'condition', 'then', 'else', 'expect'],
   call: ['scope', 'handler', 'args'],
+  wait: ['ms'],
+  scroll: ['to', 'selectors'],
 };
 
 // Levenshtein distance, ignoring case.
@@ -160,6 +163,17 @@ function validateStepKeys(step, stepPath, errors) {
     errors.push(`${stepPath}: unknown scope ${JSON.stringify(step.scope)} (expected ${SCOPES.join(', ')})`);
   }
   if (step.kind === 'if') validateIf(step, stepPath, errors);
+  if (step.kind === 'wait' && !(Number.isFinite(step.ms) && step.ms > 0)) {
+    errors.push(`${stepPath}: wait needs "ms", a number of milliseconds above 0`);
+  }
+  if (step.kind === 'scroll' && !SCROLL_TARGETS.includes(step.to)) {
+    errors.push(`${stepPath}: scroll needs "to": ${SCROLL_TARGETS.join(', ')}`);
+  } else if (step.kind === 'scroll' && step.to === 'element' && !step.selectors?.length) {
+    errors.push(`${stepPath}: scroll to an element needs "selectors"`);
+  }
+  if (step.kind === 'foreach' && step.minCount !== undefined && !(Number.isInteger(step.minCount) && step.minCount > 0)) {
+    errors.push(`${stepPath}: minCount must be a whole number above 0`);
+  }
   if (step.kind === 'call') validateCall(step, stepPath, errors);
   if (step.settle && typeof step.settle === 'object') {
     checkKeys(step.settle, ['selector', 'timeoutMs'], `${stepPath}: settle`, errors);

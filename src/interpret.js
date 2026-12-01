@@ -1031,6 +1031,27 @@ async function runAssert(step, ctx) {
   report(true, label);
 }
 
+// A pause of a set length, for what a page does on a timer with nothing to watch for.
+async function runWait(step, ctx) {
+  await sleep(step.ms);
+  ctx.stats.steps.push({ path: ctx.path, kind: 'wait', status: 'ok' });
+}
+
+// Scrolls the page, or an element into view, then waits for what that brings.
+async function runScroll(step, ctx) {
+  const mark = await waits.markActivity(ctx.activity, ctx.page);
+  if (step.to === 'element') {
+    const { locator } = await resolveTarget(ctx, step, ctx.page, step.selectors, { what: 'scroll target' });
+    await locator.first().evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  } else {
+    await ctx.page.evaluate((top) => window.scrollTo({
+      top: top ? 0 : document.documentElement.scrollHeight, behavior: 'instant',
+    }), step.to === 'top');
+  }
+  await settleAfterAction(ctx, ctx.page, mark, 'scroll');
+  ctx.stats.steps.push({ path: ctx.path, kind: 'scroll', status: 'ok' });
+}
+
 // A false condition is an answer, not a failure; evaluateCondition throws when there is
 // no answer to give, and that is an ordinary step error.
 async function runIf(step, ctx) {
@@ -1187,7 +1208,8 @@ async function runRepeat(step, ctx) {
         }
         // Only the last step's own load can be left to the page-turn wait, and only when
         // the loop will go on to one.
-        return watched && advanceStep === body[body.length - 1] && noNewItems.sawNew;
+        const lastActing = body.findLast((s) => s.kind !== 'wait' && s.kind !== 'scroll');
+        return watched && advanceStep === lastActing && noNewItems.sawNew;
       };
     }
     const iterCtx = { ...ctx, path: `${ctx.path}repeat[${i}]/`, repeatExit, foreachProgress, noNewItems, lists, volatile, known };
@@ -1452,7 +1474,7 @@ async function runForeach(step, ctx) {
   const nested = !!ctx.item;
   const volatile = (!nested && ctx.volatile?.get(step)) || new Set();
   const source = listSource(ctx.page, (isFirst) => resolveItems(ctx, { polling: !isFirst }), fieldSteps);
-  const first = await readAll(source, {
+  const readOptions = {
     quietMs: ctx.opts.quietMs,
     resolveWaitMs: ctx.opts.resolveWaitMs,
     settleTimeoutMs: ctx.opts.settleTimeoutMs,
@@ -1466,7 +1488,20 @@ async function runForeach(step, ctx) {
     stated: !nested && step.statedCount !== 'ignore',
     // A nested list is scrolled only within a scroll box of its own.
     scroll: step.scroll === false ? false : nested ? 'own' : true,
-  });
+  };
+  let first = await readAll(source, readOptions);
+  // "At least N items" (the first page of a paged list): wait for them, then fail.
+  if (step.minCount && !ctx.foreachProgress?.get(step)) {
+    const deadline = Date.now() + (step.timeoutMs ?? ctx.opts.settleTimeoutMs);
+    while (first.rows.length < step.minCount) {
+      if (Date.now() >= deadline) {
+        throw Object.assign(new Error(`the list shows ${first.rows.length} item(s), fewer than the ${step.minCount} `
+          + 'this step requires ("minCount")'), { code: 'LIST_INCOMPLETE' });
+      }
+      await sleep(ctx.opts.quietMs);
+      first = await readAll(source, readOptions);
+    }
+  }
   const total = first.snapshot.count;
 
   if (step.expectedCount && total !== step.expectedCount) {
@@ -1640,6 +1675,8 @@ async function runStep(step, ctx) {
     case 'foreach': return runForeach(step, ctx);
     case 'if': return runIf(step, ctx);
     case 'call': return runCall(step, ctx);
+    case 'wait': return runWait(step, ctx);
+    case 'scroll': return runScroll(step, ctx);
     default:
       note(ctx, 'warnings', { type: 'unknown-step', message: `unknown step kind ${JSON.stringify(step.kind)}, skipped` });
       return SKIPPED;

@@ -98,6 +98,8 @@ function pickQueue(events, type) {
 }
 
 const isBlockStep = (step) => step.kind === 'repeat' || step.kind === 'foreach';
+// Steps that only pace a replay: they never turn a page.
+const isPacing = (step) => step.kind === 'wait' || step.kind === 'scroll';
 
 // The action step a wait belongs to: the one recorded just before the press. Field and
 // check steps are looked past (they are not actions). An empty block defers to the block
@@ -109,7 +111,7 @@ function findWaitTarget(stack) {
     const { body } = stack[depth];
     for (let i = body.length - 1; i >= 0; i -= 1) {
       if (isBlockStep(body[i])) return { step: null, afterBlock: true };
-      if (body[i].kind === 'action') return { step: body[i], crossedBlock: depth < stack.length - 1 };
+      if (body[i].kind === 'action' || isPacing(body[i])) return { step: body[i], crossedBlock: depth < stack.length - 1 };
     }
   }
   return { step: null, afterBlock: false };
@@ -313,6 +315,7 @@ function finalizeForeach(block, warnings) {
     parentSelectors: block.__parents,
     itemSelectors,
     expectedCount: block.__expectedCount,
+    ...(block.__minCount && { minCount: block.__minCount }),
     body: block.body,
   };
 }
@@ -328,7 +331,7 @@ function finalizeRepeat(block) {
   // in a `fill` had that textbox nominated as the advance control, which would have made
   // replay silently SKIP a genuine step the moment the field was disabled. Anything other
   // than a trailing click simply gets no early exit, and `times` remains the bound.
-  const last = direct[direct.length - 1];
+  const last = direct.findLast((s) => !isPacing(s));
   const advance = last && last.kind === 'action' && last.scope === 'page' && last.action?.name === 'click'
     ? last
     : null;
@@ -362,6 +365,9 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const fieldPicks = pickQueue(overlayEvents, 'field');
   const assertPicks = pickQueue(overlayEvents, 'assert');
   const waitPicks = pickQueue(overlayEvents, 'wait');
+  const scrollPicks = pickQueue(overlayEvents, 'scroll');
+  // "At least N items", pressed before the list it is about.
+  let nextMinCount;
 
   const rootSteps = [];
   const stack = [{ kind: 'root', body: rootSteps }];
@@ -428,7 +434,9 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
             // detail-page step.
             __listUrl: entry.url,
             __byId: itemArms.length > 0,
+            __minCount: nextMinCount,
           });
+          nextMinCount = undefined;
         } else if (marker.phase === 'close') {
           const open = top();
           if (open.kind !== 'foreach') {
@@ -520,7 +528,28 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
       }
 
       if (marker.kind === 'wait' && marker.phase === 'pick') {
-        attachWait(stack, waitPicks.next(), warnings);
+        const pick = waitPicks.next();
+        const { payload } = pick;
+        if (payload?.state === 'pause') {
+          top().body.push({ kind: 'wait', ms: payload.ms });
+        } else if (payload?.state === 'count') {
+          // Inside "For each item" it is about that list, otherwise about the next one.
+          const list = stack.findLast((block) => block.kind === 'foreach');
+          if (list) list.__minCount = payload.count;
+          else nextMinCount = payload.count;
+        } else attachWait(stack, pick, warnings);
+        continue;
+      }
+
+      if (marker.kind === 'scroll' && marker.phase === 'pick') {
+        const { payload, cancelled } = scrollPicks.next();
+        if (!payload) {
+          if (!cancelled) warnings.push({ type: 'scroll-without-pick', message: '"Scroll" was started but no element was picked; skipped' });
+          continue;
+        }
+        const step = { kind: 'scroll', to: payload.to };
+        if (payload.to === 'element') step.selectors = payload.selectors;
+        top().body.push(step);
         continue;
       }
 
@@ -595,6 +624,10 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
     if (open.kind === 'foreach') Object.assign(step, { __url: entry.url, __tab: entry.tab }); // for markDetailSteps
     open.body.push(step);
     if (action.name === 'click' || action.name === 'press') lastGesture.set(entry.tab, step);
+  }
+
+  if (nextMinCount) {
+    warnings.push({ type: 'wait-without-list', message: '"At least N items" was chosen but no list followed, so it was left out' });
   }
 
   // Where a "Wait" pressed at this point would go - record.js asks mid-recording, so the

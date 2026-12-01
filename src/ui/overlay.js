@@ -88,6 +88,7 @@ function installOverlay(config, html, css) {
   const fBtn = shadow.querySelector('[data-pr="f-btn"]');
   const aBtn = shadow.querySelector('[data-pr="a-btn"]');
   const wBtn = shadow.querySelector('[data-pr="w-btn"]');
+  const sBtn = shadow.querySelector('[data-pr="s-btn"]');
   const settingsBtn = shadow.querySelector('[data-pr="settings-btn"]');
   const extras = shadow.querySelector('[data-pr="extras"]');
 
@@ -105,6 +106,7 @@ function installOverlay(config, html, css) {
   // itself a replayable step, unlike the pick-target/capture buttons inside it.
   aBtn.setAttribute('aria-label', PREFIX + 'ui:assert-toggle');
   wBtn.setAttribute('aria-label', PREFIX + 'ui:wait-toggle');
+  sBtn.setAttribute('aria-label', PREFIX + 'ui:scroll-toggle');
   settingsBtn.setAttribute('aria-label', PREFIX + 'ui:settings');
 
   // `title` is plain human-readable hover copy - independent of aria-label, which
@@ -125,7 +127,8 @@ function installOverlay(config, html, css) {
   rBtn.title = TITLE_R.closed;
   fBtn.title = TITLE_F.idle;
   aBtn.title = 'Check: make a replay fail if the page does not look as expected';
-  wBtn.title = 'Wait: after the last step, wait for something to appear or disappear';
+  wBtn.title = 'Wait: for an element, a set time, or a minimum number of list items';
+  sBtn.title = 'Scroll: make a replay scroll the page here';
   settingsBtn.title = 'Settings: move or rotate this toolbar';
 
   function paint(btn, active) {
@@ -341,7 +344,9 @@ function installOverlay(config, html, css) {
   // element to be picked. Each press is announced with an id (`armed`) and answered by
   // exactly one result or cancellation carrying that id, which is how ir.js pairs them
   // (see pickQueue there). At most one pick is waiting at a time.
-  const PICK_NAMES = { F: 'For each item', field: '+ Field', assert: 'Check', wait: 'Wait' };
+  const PICK_NAMES = {
+    F: 'For each item', field: '+ Field', assert: 'Check', wait: 'Wait', scroll: 'Scroll',
+  };
   const CANCEL_HINT = '\n\nPress Escape to cancel.';
   let pending = null;
 
@@ -1332,7 +1337,7 @@ function installOverlay(config, html, css) {
   aBtn.addEventListener('click', () => {
     const show = assertPanel.hidden;
     abandonSidePick();
-    if (show) { showPanel(waitPanel, wBtn, false); updateAssertControls(); }
+    if (show) { closeOtherPanels(assertPanel); updateAssertControls(); }
     showPanel(assertPanel, aBtn, show);
   });
 
@@ -1421,6 +1426,13 @@ function installOverlay(config, html, css) {
     fitExtras();
   }
 
+  // Only one side panel is open at a time.
+  function closeOtherPanels(keep) {
+    for (const [panel, btn] of [[assertPanel, aBtn], [waitPanel, wBtn], [scrollPanel, sBtn]]) {
+      if (panel !== keep && !panel.hidden) showPanel(panel, btn, false);
+    }
+  }
+
   const describeElement = (el) => {
     const text = textOf(el);
     return text ? 'Element: ' + JSON.stringify(text) : 'Element: ' + levelLabel(el);
@@ -1443,6 +1455,11 @@ function installOverlay(config, html, css) {
 
   waitStateSelect.setAttribute('aria-label', PREFIX + 'ui:wait-state');
   waitTimeoutInput.setAttribute('aria-label', PREFIX + 'ui:wait-timeout');
+  const waitAmountRow = shadow.querySelector('[data-pr="wait-amount-row"]');
+  const waitAmountLabel = shadow.querySelector('[data-pr="wait-amount-label"]');
+  const waitAmountInput = shadow.querySelector('[data-pr="wait-amount"]');
+  const waitTimeoutRow = shadow.querySelector('[data-pr="wait-timeout-row"]');
+  waitAmountInput.setAttribute('aria-label', PREFIX + 'ui:wait-amount');
 
   // The settings chosen at the moment "Pick element" was pressed.
   let waitChoice = null;
@@ -1452,14 +1469,41 @@ function installOverlay(config, html, css) {
     return Number.isFinite(seconds) && seconds > 0 && seconds <= MAX_WAIT_SECONDS ? Math.round(seconds * 1000) : null;
   }
 
-  waitTimeoutInput.addEventListener('input', () => { waitPickBtn.disabled = !waitTimeoutMs(); });
+  // The two kinds that need no element: { state, ms } or { state, count }, else null.
+  function waitAmount() {
+    const value = Number(waitAmountInput.value);
+    if (waitAmountInput.value.trim() === '' || !Number.isFinite(value) || value <= 0) return null;
+    if (waitStateSelect.value === 'count') return Number.isInteger(value) ? { state: 'count', count: value } : null;
+    return value <= MAX_WAIT_SECONDS ? { state: 'pause', ms: Math.round(value * 1000) } : null;
+  }
+
+  const waitNeedsElement = () => waitStateSelect.value === 'visible' || waitStateSelect.value === 'hidden';
+
+  function updateWaitControls() {
+    const element = waitNeedsElement();
+    const count = waitStateSelect.value === 'count';
+    waitAmountRow.hidden = element;
+    waitTimeoutRow.hidden = !element;
+    waitAmountLabel.textContent = count ? 'Items (on the first page of the next list)' : 'Seconds (up to ' + MAX_WAIT_SECONDS + ')';
+    waitPickBtn.textContent = element ? 'Pick element' : 'Add wait';
+    waitPickBtn.disabled = element ? !waitTimeoutMs() : !waitAmount();
+  }
+
+  waitStateSelect.addEventListener('change', () => {
+    waitAmountInput.value = waitStateSelect.value === 'count' ? '10' : '2';
+    updateWaitControls();
+    fitExtras();
+  });
+  waitTimeoutInput.addEventListener('input', updateWaitControls);
+  waitAmountInput.addEventListener('input', updateWaitControls);
+  updateWaitControls();
   // A page that navigates by itself mid-pick takes the picker with it; best effort.
   window.addEventListener('pagehide', () => abandonPick({ quiet: true }));
 
   wBtn.addEventListener('click', () => {
     const show = waitPanel.hidden;
     abandonSidePick();
-    if (show) showPanel(assertPanel, aBtn, false);
+    if (show) closeOtherPanels(waitPanel);
     showPanel(waitPanel, wBtn, show);
   });
 
@@ -1503,6 +1547,18 @@ function installOverlay(config, html, css) {
   }
 
   waitPickBtn.addEventListener('click', () => {
+    if (!waitNeedsElement()) {
+      const amount = waitAmount();
+      if (!amount) return;
+      if (pickingItem()) { refusePick('wait', FINISH_ITEM_FIRST); return; }
+      arm('wait');
+      bodyUsed = true;
+      finishPick(amount);
+      say(amount.state === 'pause'
+        ? 'Wait saved: replay pauses here for ' + amount.ms / 1000 + ' s.'
+        : 'Wait saved: the next list must show at least ' + amount.count + ' item(s), or the replay fails.', 'good');
+      return;
+    }
     const timeoutMs = waitTimeoutMs();
     if (!timeoutMs) return;
     if (pickingItem()) { refusePick('wait', FINISH_ITEM_FIRST); return; }
@@ -1517,6 +1573,62 @@ function installOverlay(config, html, css) {
       abandonPick({ quiet: true });
       say(WAIT_REFUSALS[reason], 'warn');
     });
+  });
+
+  // --- Scroll panel ---------------------------------------------------------------
+  const scrollPanel = shadow.querySelector('[data-pr="scroll"]');
+  const scrollToSelect = shadow.querySelector('[data-pr="scroll-to"]');
+  const scrollPickBtn = shadow.querySelector('[data-pr="scroll-pick-btn"]');
+  scrollToSelect.setAttribute('aria-label', PREFIX + 'ui:scroll-to');
+
+  scrollToSelect.addEventListener('change', () => {
+    scrollPickBtn.textContent = scrollToSelect.value === 'element' ? 'Pick element' : 'Add scroll';
+  });
+  sBtn.addEventListener('click', () => {
+    const show = scrollPanel.hidden;
+    abandonSidePick();
+    if (show) closeOtherPanels(scrollPanel);
+    showPanel(scrollPanel, sBtn, show);
+  });
+
+  function onScrollPick(el) {
+    const parents = parentCandidates(el);
+    if (!parents.length) {
+      say('That element cannot be found reliably later.\nTry a slightly different one.', 'bad');
+      armScrollPick();
+      return;
+    }
+    bodyUsed = true;
+    finishPick({ to: 'element', selectors: parents.map((p) => p.selector), text: textOf(el) });
+    el.scrollIntoView({ block: 'center' });
+    say('Scroll saved: to ' + describeElement(el).replace('Element: ', ''), 'good');
+  }
+
+  function armScrollPick() {
+    say('Scroll: click the element to scroll to.\n\nThis click will not affect the site.' + CANCEL_HINT, null);
+    openPicker('Click the element to scroll to', {
+      top: () => document.body,
+      preview: (raw) => raw,
+      suggest: () => 0,
+      needsHelp: () => false,
+      hiddenMatters: () => false,
+      describe: (el) => {
+        if (!parentCandidates(el).length) return { tone: 'bad', text: 'This element cannot be found reliably later. Try another one.', canUse: false };
+        return { tone: 'good', text: describeElement(el), canUse: true };
+      },
+      commit: (el) => onScrollPick(el),
+    });
+  }
+
+  scrollPickBtn.addEventListener('click', () => {
+    if (pickingItem()) { refusePick('scroll', FINISH_ITEM_FIRST); return; }
+    arm('scroll');
+    if (scrollToSelect.value === 'element') { armScrollPick(); return; }
+    const to = scrollToSelect.value;
+    bodyUsed = true;
+    finishPick({ to });
+    window.scrollTo(0, to === 'top' ? 0 : document.documentElement.scrollHeight);
+    say('Scroll saved: to the ' + to + ' of the page.', 'good');
   });
 
   // --- settings panel (Phase 3.4) -----------------------------------------------

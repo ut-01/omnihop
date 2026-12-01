@@ -352,8 +352,10 @@ async function readList(source, {
   let fewest = Infinity;
   // The count when the list first looked finished: fewer rows afterwards is a loss.
   let settledCount = 0;
-  // The requests waited for since the count last changed, by address.
+  // The requests waited for since the count last changed, by address, and when one was
+  // last seen: what it brings, or the next request, needs a moment to show.
   let awaited = new Map();
+  let answeredAt = 0;
 
   for (let first = true; ; first = false) {
     let pending = false;
@@ -402,12 +404,14 @@ async function readList(source, {
         awaited.set(request.address, (series ?? new Set()).add(request));
         pending = true;
       }
+      if (pending) answeredAt = now;
       let blocker = null;
       if (waits.isPlaceholder(snapshot)) blocker = 'it still shows a loading placeholder';
       else if (next.busy) blocker = 'the page still marks it as busy';
       else if (pending) blocker = 'the page is still waiting for data';
       const unchanged = known && !short && signature(known) === signature(snapshot);
-      const steady = unchanged || (!first && (now - contentSince >= need || now - countSince >= need * 3));
+      const steady = now - answeredAt >= need
+        && (unchanged || (!first && (now - contentSince >= need || now - countSince >= need * 3)));
       if (!blocker && steady && stated) {
         const says = await statedRows(next.items.locator);
         if (says && snapshot.count < says.rows) blocker = statedShortfall(says, snapshot.count);
@@ -429,7 +433,7 @@ async function readList(source, {
       for (const [r, f] of missing) lagging.add(`${r},${f}`);
       // Cells still arriving are worth waiting for past the deadline: there are only so
       // many of them.
-      why = blocker ?? (now - countSince < need ? 'rows were still arriving' : null);
+      why = blocker ?? (now - countSince < need || now - answeredAt < need ? 'rows were still arriving' : null);
       if (now >= deadline && !why && filled) return next;
     }
     // A request still young at the deadline is waited out: it ends, or it grows old enough

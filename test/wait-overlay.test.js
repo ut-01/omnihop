@@ -138,3 +138,28 @@ test('only one of the Check and Wait panels is open at a time', async () => {
     assert.deepStrictEqual([await hidden('assert'), await hidden('wait')], [false, true]);
   });
 });
+
+test('"a set time" and Scroll are saved from the toolbar without picking anything', async () => {
+  const { flow } = await record('wait_pause', async (page) => {
+    await marker(page, 'ui:wait-toggle').click();
+    await page.locator(`select[aria-label="${MARKER_PREFIX}ui:wait-state"]`).selectOption('pause');
+    await page.locator(`input[aria-label="${MARKER_PREFIX}ui:wait-amount"]`).fill('1.5');
+    await marker(page, 'wait:pick').click();
+    await marker(page, 'ui:scroll-toggle').click();
+    await marker(page, 'scroll:pick').click();
+    await settle(page);
+    await page.locator('#load').click();
+    // The panel is still open from above.
+    await page.locator(`select[aria-label="${MARKER_PREFIX}ui:scroll-to"]`).selectOption('element');
+    await marker(page, 'scroll:pick').click();
+    await clickCenter(page, page.locator('#load'));
+    await settle(page);
+  });
+
+  assert.deepStrictEqual(flow.steps.map((s) => s.kind), ['wait', 'scroll', 'action', 'scroll'], JSON.stringify(flow.steps));
+  assert.strictEqual(flow.steps[0].ms, 1500);
+  assert.strictEqual(flow.steps[1].to, 'bottom');
+  assert.strictEqual(flow.steps[3].to, 'element');
+  assert.strictEqual(await matches(flow.steps[3].selectors[0]), 1);
+  assert.ok(!JSON.stringify(flow).includes(MARKER_PREFIX));
+});

@@ -60,6 +60,10 @@
     <span class="pr-btn-icon" aria-hidden="true">&#9201;</span>
     <span class="pr-btn-label">Wait</span>
   </button>
+  <button type="button" class="pr-btn pr-btn--s" data-pr="s-btn">
+    <span class="pr-btn-icon" aria-hidden="true">&#8693;</span>
+    <span class="pr-btn-label">Scroll</span>
+  </button>
   <button type="button" class="pr-btn pr-btn--settings" data-pr="settings-btn">
     <span class="pr-btn-icon" aria-hidden="true">&#9881;</span>
   </button>
@@ -112,16 +116,36 @@
   two controls carry `playright:ui:` markers so they are dropped.
 -->
 <div class="pr-panel pr-wait" data-pr="wait" hidden>
-  <div class="pr-panel-label" data-pr="wait-label">After the last step, wait until an element</div>
+  <div class="pr-panel-label" data-pr="wait-label">Wait for</div>
   <select class="pr-field pr-field--w" data-pr="wait-state">
-    <option value="visible">appears</option>
-    <option value="hidden">disappears</option>
+    <option value="visible">an element to appear</option>
+    <option value="hidden">an element to disappear</option>
+    <option value="pause">a set time</option>
+    <option value="count">the next list to have at least…</option>
   </select>
-  <label class="pr-wait-timeout">
+  <label class="pr-wait-timeout" data-pr="wait-amount-row" hidden>
+    <span data-pr="wait-amount-label">Seconds</span>
+    <input type="number" class="pr-field pr-field--w" data-pr="wait-amount" value="2" min="0" step="any" autocomplete="off" />
+  </label>
+  <label class="pr-wait-timeout" data-pr="wait-timeout-row">
     <span data-pr="wait-timeout-label">Give up after (seconds, up to 600)</span>
     <input type="number" class="pr-field pr-field--w" data-pr="wait-timeout" value="30" min="0.1" max="600" step="any" autocomplete="off" />
   </label>
   <button type="button" class="pr-pill pr-pill--w" data-pr="wait-pick-btn" aria-label="playright:wait:pick">Pick element</button>
+</div>
+
+<!--
+  Scroll panel: a `scroll` step. Same arm -> result shape; only "to an element" needs a
+  pick. The page is scrolled as the step is saved, so recording can carry on from there.
+-->
+<div class="pr-panel pr-scroll" data-pr="scroll" hidden>
+  <div class="pr-panel-label">Scroll</div>
+  <select class="pr-field pr-field--s" data-pr="scroll-to">
+    <option value="bottom">to the bottom of the page</option>
+    <option value="top">to the top of the page</option>
+    <option value="element">to an element</option>
+  </select>
+  <button type="button" class="pr-pill pr-pill--s" data-pr="scroll-pick-btn" aria-label="playright:scroll:pick">Add scroll</button>
 </div>
 
 <!--

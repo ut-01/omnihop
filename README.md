@@ -425,7 +425,8 @@ If one of these checks does not suit a site, switch it off on that `foreach` in
 `flow.json`: `"statedCount": "ignore"`, `"scroll": false` or `"shortPages": "allow"`.
 
 **What cannot be detected:** rows a page adds later by a timer alone, with nothing being
-fetched, no stated count and no "busy" marker. A data request still open after
+fetched, no stated count and no "busy" marker. For such a page, use the toolbar's **Wait**:
+a set time, or "at least N items", which fails the run if they never arrive. A data request still open after
 `timeouts.settleMs` is treated as a long poll and no longer waited for.
 
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried

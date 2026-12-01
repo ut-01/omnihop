@@ -32,7 +32,7 @@ test('a well-formed flow (action, foreach with nested extract, repeat) has no er
 });
 
 test('flags an unknown step kind', () => {
-  const { errors } = validateFlow(baseFlow([{ kind: 'wait', text: 'foo' }]));
+  const { errors } = validateFlow(baseFlow([{ kind: 'sleep' }]));
   assert.strictEqual(errors.length, 1);
   assert.match(errors[0], /unknown step kind/);
 });

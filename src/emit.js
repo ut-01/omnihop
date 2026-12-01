@@ -147,6 +147,18 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
       continue;
     }
 
+    if (step.kind === 'wait') {
+      lines.push(`${pad}await page.waitForTimeout(${Number(step.ms)});`);
+      continue;
+    }
+
+    if (step.kind === 'scroll') {
+      lines.push(step.to === 'element'
+        ? `${pad}await page.locator(${q(step.selectors?.[0])}).scrollIntoViewIfNeeded();`
+        : `${pad}await page.evaluate(() => window.scrollTo(0, ${step.to === 'top' ? 0 : 'document.documentElement.scrollHeight'}));`);
+      continue;
+    }
+
     if (step.kind === 'extract') {
       const list = step.relativeSelectors;
       const primary = list?.[0];

@@ -50,6 +50,8 @@
   --pr-accent-a-tint: rgba(52, 199, 89, .12);
   --pr-accent-w: #ff9f0a;
   --pr-accent-w-tint: rgba(255, 159, 10, .12);
+  --pr-accent-s: #64d2ff;
+  --pr-accent-s-tint: rgba(100, 210, 255, .12);
 
   /* The top stacking level. The settings panel, messages and level panel use the same
      value and are later in the document, so they draw above the toolbar; the picker
@@ -268,6 +270,11 @@
   --pr-accent-tint: var(--pr-accent-w-tint);
 }
 
+.pr-btn--s {
+  --pr-accent: var(--pr-accent-s);
+  --pr-accent-tint: var(--pr-accent-s-tint);
+}
+
 .pr-btn-icon {
   font-size: 14px;
   line-height: 1;
@@ -350,6 +357,7 @@
 .pr-pill--f { --pr-accent: var(--pr-accent-f); --pr-accent-tint: var(--pr-accent-f-tint); }
 .pr-pill--a { --pr-accent: var(--pr-accent-a); --pr-accent-tint: var(--pr-accent-a-tint); }
 .pr-pill--w { --pr-accent: var(--pr-accent-w); --pr-accent-tint: var(--pr-accent-w-tint); }
+.pr-pill--s { --pr-accent: var(--pr-accent-s); --pr-accent-tint: var(--pr-accent-s-tint); }
 
 .pr-pill:hover {
   background: var(--pr-accent-tint);
@@ -409,6 +417,10 @@
   --pr-field-accent: var(--pr-accent-w);
 }
 
+.pr-field--s {
+  --pr-field-accent: var(--pr-accent-s);
+}
+
 /* A native dropdown list is painted by the OS on a light background. */
 .pr-field option {
   color: #000;
@@ -455,6 +467,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.pr-wait-timeout[hidden] {
+  display: none;
 }
 
 /* Settings button styling (Phase 3.4) */

@@ -263,7 +263,14 @@ Seven step kinds, nestable:
   "statedCount": "ignore",           // optional: do not hold the list to a "1-20 of 90" on the page
   "scroll": false,                   // optional: read only what is on the page without scrolling
   "shortPages": "allow",             // optional: this site's pages differ in size
+  "minCount": 20,                    // optional: fewer items (on the first page) fails the run
   "body": [ ... ] }
+
+{ "kind": "wait", "ms": 2000 }       // a fixed pause (the toolbar's Wait, "a set time")
+
+{ "kind": "scroll",                  // the toolbar's Scroll
+  "to": "bottom" | "top" | "element",
+  "selectors": ["#more"] }           // for "element"
 
 { "kind": "extract",                 // only ever appears directly inside a foreach's body
   "key": "Title",                    // whatever label you typed into "+ Field"
@@ -319,8 +326,9 @@ command-line setting:
   "comment": "..." }         // free text; "note" and "description" work too
 ```
 
-The toolbar's **Wait** button adds a `visible` or `hidden` `waitFor` to the action step
-recorded just before it; `changed` is written by hand. An `extract` step accepts
+The toolbar's **Wait** button adds a `visible` or `hidden` `waitFor` to the step recorded
+just before it; "a set time" adds a `wait` step anywhere, and "at least N items" sets
+`minCount` on the next list. `changed` is written by hand. An `extract` step accepts
 `"optional": true` when the field may be empty in every row without making the data
 suspect. An `action` step accepts `"optional": true` when its target may be absent: it
 waits up to 2 seconds (or the step's `timeoutMs`) and is then skipped with an
