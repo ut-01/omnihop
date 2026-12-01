@@ -410,18 +410,23 @@ being fetched, its row count holding still, and at least as many rows as the pag
 shows ("Showing 1-50 of 200"). If that does not happen in time, the run fails
 (`LIST_INCOMPLETE`) with the reason, and the previous good output is kept.
 
-- Rows that appear only when you scroll are scrolled to and read. This includes lists that
-  keep just the visible rows on the page, as long as they are only read, not clicked.
+- Rows that appear only when you scroll are scrolled to and read, down or sideways. This
+  includes lists that keep just the visible rows on the page: each is collected, and
+  scrolled back to before it is clicked. Such a list is gone through twice and both passes
+  must agree, so it is slow (a few seconds per hundred rows, more with clicks). If its rows
+  look alike and their order cannot be proven, the run fails.
 - A list that only collects fields is captured in one step, so a table that re-sorts while
   being read cannot lose rows or mix up their values. With clicks for each item, each item
   is found again by its text before every step; if it is gone, the run fails.
-- A paginated list with one page shorter than the other full pages fails (`short-page`).
+- A paginated list with a page, other than the last, smaller than its biggest page fails
+  (`short-page`).
 
 If one of these checks does not suit a site, switch it off on that `foreach` in
 `flow.json`: `"statedCount": "ignore"`, `"scroll": false` or `"shortPages": "allow"`.
 
 **What cannot be detected:** rows a page adds later by a timer alone, with nothing being
-fetched, no stated count and no "busy" marker. Lists that scroll sideways are not scrolled.
+fetched, no stated count and no "busy" marker. A data request still open after
+`timeouts.settleMs` is treated as a long poll and no longer waited for.
 
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
 up to three times, with a `page-retry` warning.

@@ -281,17 +281,23 @@ don't "simplify" them away):
   - One look is one page-side capture of all rows and fields. CSS candidates are prefixed
     with `:scope` (Playwright's meaning). Candidates only Playwright understands are looked up
     first and only when a row needs them; a look whose elements went stale is thrown away.
-  - `readList` is done only when nothing says otherwise (placeholder, `aria-busy`,
-    `tracker.pendingData`, a stated "1-50 of 200"). Waiting for late cells is measured from
-    the last cell that filled, not from the start.
-  - `readAll` then scrolls. Rows that were dropped while others appeared mean a windowed
-    list: windows are merged only where each overlaps the previous one.
-  - A list with clicks is read one row at a time through `pinRow`: the element is marked, its
-    identity checked before every item step, and re-found by key. Position is used only for
-    rows that look alike, never one already taken.
+  - `readList` is done only when nothing says otherwise (placeholder, `aria-busy`, a stated
+    "1-50 of 200" near the list, data requests). It waits for requests made before the list
+    first held still, and up to `SERIES_LIMIT` more to the same address; never remember an
+    address as "background". Waiting for late cells is measured from the last cell that filled.
+  - `readAll` then scrolls both ways. A list is windowed only on evidence about the row
+    elements (gone, reused, or their places vacated without more rows) - heights changing is
+    not enough. `mergeWindow` joins windows only where exactly one join is possible (row
+    numbers; else text and place; else text; else place), and two passes must agree. Ambiguity
+    is an error, never a guess.
+  - A list with clicks is read one row at a time through `pinRow`: identity is every steady
+    column, checked before each item step. Look-alikes are told apart only by elements still
+    there from the first read, by position when nothing moved, or (windowed) by place. An
+    element showing new text is the same row only if part of its identity held.
   - Its candidate choice must stay the same as `candidates.resolve()`'s `forRead`.
-- `quality.js#checkPageSizes` fails a short non-final page, judged within one run only and
-  per run of the paging repeat; appended ("Load More") lists are not compared. Do not add
+- `quality.js#checkPageSizes` fails a non-final page smaller than the run's biggest page,
+  judged within one run only and per run of the paging repeat; appended ("Load More") lists
+  are not compared. Do not add
   checks that need an earlier run or `accept` to be right.
 - `opensDetail` prefers reading the link's `href` and opening a **new tab**, so the list
   page is never navigated and "load more" progress is not lost. `returnsToList` then means

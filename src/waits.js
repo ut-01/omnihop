@@ -23,10 +23,6 @@ const pollInterval = (windowMs) => Math.min(200, Math.max(20, Math.floor(windowM
 
 // --- request activity ---------------------------------------------------------
 
-const requestKey = (url) => url.split(/[?#]/)[0];
-// A request made this often since the last action is polling, not the list loading.
-const POLLING_AFTER = 3;
-
 // Counts requests per page. Listeners go on lazily, before the first action on a page,
 // and come off again in dispose() - runFlow may be driving a caller-owned page.
 function createActivityTracker() {
@@ -36,15 +32,13 @@ function createActivityTracker() {
     let state = pages.get(page);
     if (state) return state;
     // `data` counts xhr/fetch only; `dataAtMark` is its value at the last action.
-    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map(), crashed: false, repeats: new Map(), background: new Set() };
+    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map(), crashed: false };
     const onRequest = (request) => {
       const type = request.resourceType();
       if (!TRACKED_REQUESTS.has(type)) return;
       state.started += 1;
       if (type !== 'document') state.data += 1;
-      const key = requestKey(request.url());
-      state.repeats.set(key, (state.repeats.get(key) || 0) + 1);
-      state.inflight.set(request, { at: Date.now(), data: type !== 'document', key });
+      state.inflight.set(request, { at: Date.now(), data: type !== 'document', address: request.url().split(/[?#]/)[0] });
     };
     const onDone = (request) => state.inflight.delete(request);
     page.on('request', onRequest);
@@ -73,18 +67,10 @@ function createActivityTracker() {
     .some((r) => Date.now() - r.at < maxAgeMs);
   const crashed = (page) => watch(page).crashed;
 
-  // Is data still on its way? A request open longer than maxAgeMs is a long poll, and is
-  // not waited on again; nor is an address asked for over and over.
-  function pendingData(page, maxAgeMs) {
-    const state = watch(page);
-    let pending = false;
-    for (const request of state.inflight.values()) {
-      if (!request.data || state.background.has(request.key)) continue;
-      if (Date.now() - request.at >= maxAgeMs) state.background.add(request.key);
-      else if (state.repeats.get(request.key) < POLLING_AFTER) pending = true;
-    }
-    return pending;
-  }
+  // The data requests still on their way. One open longer than maxAgeMs is a long poll
+  // and is no longer waited on.
+  const pendingData = (page, maxAgeMs) => [...watch(page).inflight.values()]
+    .filter((r) => r.data && Date.now() - r.at < maxAgeMs);
 
   function dispose() {
     for (const state of pages.values()) state.detach();
@@ -114,7 +100,6 @@ async function markActivity(tracker, page, scope = null) {
   const state = tracker.watch(page);
   const count = await elementCount(page, scope);
   state.dataAtMark = state.data;
-  state.repeats.clear();
   return { state, scope, local: !!scope, at: Date.now(), started: state.started, count };
 }
 

@@ -102,23 +102,23 @@ function buildProfile(records, fieldKeys, {
   };
 }
 
-// A page shorter than most of this run's other pages is rows that never arrived. Judged
-// within the run only; the last page that gave rows may be short. `pages` is
+// A page before the last that gave fewer rows than the biggest page of the run is rows that
+// never arrived - provided that size shows twice, or the last page has it too (a list whose
+// pages all differ says nothing). Judged within the run only. `pages` is
 // { list: rows per page, or null for a list that is not compared }.
 function checkPageSizes(profile, fail) {
   for (const [path, pages] of Object.entries(profile.pages ?? {})) {
     if (!pages) continue;
     let end = pages.length;
     while (end && !pages[end - 1]) end -= 1;
-    const full = pages.slice(0, Math.max(0, end - 1));
-    const times = (size) => full.filter((n) => n === size).length;
-    const [usual] = [...new Set(full)].sort((a, b) => times(b) - times(a) || b - a);
-    if (!(times(usual) >= 2 && times(usual) > full.filter((n) => n < usual).length)) continue;
-    const short = full.map((rows, i) => ({ rows, page: i + 1 })).filter(({ rows }) => rows < usual);
+    const given = pages.slice(0, end);
+    const usual = Math.max(0, ...given);
+    if (given.filter((n) => n === usual).length < 2 && given[end - 1] !== usual) continue;
+    const short = given.slice(0, -1).map((rows, i) => ({ rows, page: i + 1 })).filter(({ rows }) => rows < usual);
     if (!short.length) continue;
     const named = short.slice(0, 5).map(({ rows, page }) => `page ${page} had ${rows}`).join(', ');
-    fail('short-page', `list ${path}: ${named}${short.length > 5 ? ', ...' : ''} row(s) while the other full pages `
-      + `have ${usual} - if this site's pages really differ in size, add "shortPages": "allow" to that foreach`);
+    fail('short-page', `list ${path}: ${named}${short.length > 5 ? ', ...' : ''} row(s) while other pages have `
+      + `${usual} - if this site's pages really differ in size, add "shortPages": "allow" to that foreach`);
   }
 }
 

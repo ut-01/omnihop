@@ -14,7 +14,13 @@ function inPage(target) {
     if (el.tagName === 'SELECT') return Array.from(el.selectedOptions, (option) => option.text).join(', ');
     if (el.tagName === 'IMG') return el.alt;
     // SVG and other non-HTML elements have no innerText.
-    return el.innerText ?? el.textContent ?? '';
+    const text = el.innerText ?? el.textContent ?? '';
+    if (text) return text;
+    // Off screen under content-visibility:auto the browser reports no text at all.
+    for (let node = el; node; node = node.parentElement) {
+      if (getComputedStyle(node).contentVisibility === 'auto') return (el.textContent ?? '').trim();
+    }
+    return text;
   };
   return Array.isArray(target) ? target.map(one) : one(target);
 }

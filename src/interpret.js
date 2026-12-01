@@ -1194,11 +1194,13 @@ async function runRepeat(step, ctx) {
     const before = settleSelector ? await safeText(ctx.page, settleSelector) : null;
 
     let failed = false;
+    let listFailed = false;
     try {
       await runSteps(step.body, iterCtx);
     } catch (err) {
       if (isFatal(err)) throw err;
       failed = true;
+      listFailed = err.code === 'LIST_INCOMPLETE';
       recordStepError(iterCtx, err);
       await handleError(iterCtx, err, `repeat-${i}`);
     }
@@ -1209,6 +1211,10 @@ async function runRepeat(step, ctx) {
     // own byte count is, since "flush every page" is the point, not "flush once
     // pages add up to ~1MB".
     maybeFlushChunk(ctx.stats, ctx.opts, { force: true });
+
+    // A list that could not be read in full: the run has failed, and trying the same page
+    // again only spends the same wait.
+    if (listFailed) break;
 
     if (repeatExit?.clicked) ctx.stats._advances.set(step, true);
     else if (guarded && !ctx.stats._advances.has(step)) ctx.stats._advances.set(step, false);
@@ -1369,7 +1375,7 @@ function emitRow(ctx, iterCtx, branchKeys) {
   maybeFlushChunk(ctx.stats, ctx.opts);
 }
 
-// A row of a copied list (table-read.js): what runExtract records, from the copy.
+// A row of a copied list (list-reader.js): what runExtract records, from the copy.
 function readCopiedRow(steps, row, iterCtx) {
   steps.forEach((step, j) => {
     const ctx = { ...iterCtx, path: `${iterCtx.path}${j}:` };
@@ -1456,14 +1462,11 @@ async function runForeach(step, ctx) {
     window: () => listWindow(ctx, { nested }),
     known: nested ? undefined : ctx.known?.get(step),
     observe: (before, after) => waits.observeVolatile(before, after, volatile),
-    fetching: () => ctx.activity.pendingData(ctx.page, ctx.opts.resolveWaitMs),
+    fetching: () => ctx.activity.pendingData(ctx.page, ctx.opts.settleTimeoutMs),
     stated: !nested && step.statedCount !== 'ignore',
-    scroll: !nested && step.scroll !== false,
+    // A nested list is scrolled only within a scroll box of its own.
+    scroll: step.scroll === false ? false : nested ? 'own' : true,
   });
-  if (first.windowed && !readsOnly(step.body)) {
-    throw Object.assign(new Error('this list keeps only the rows in view on the page, so steps other than reading '
-      + 'fields cannot be run for every row'), { code: 'LIST_INCOMPLETE' });
-  }
   const total = first.snapshot.count;
 
   if (step.expectedCount && total !== step.expectedCount) {
@@ -1539,11 +1542,11 @@ async function runForeach(step, ctx) {
     if (!prev || todo.length > 0) ctx.noNewItems.sawNew = true;
   }
 
-  tallyPage(step, ctx, { nested, rows: todo.length, appended: resume?.resumed });
+  tallyPage(step, ctx, { nested, rows: todo.length, appended: resume?.resumed && total > prev.snapshot.count });
 
   const fieldState = { missing: new Map(), blank: new Map() };
   const copied = readsOnly(step.body);
-  const identity = copied ? null : rowIdentity(first.rows, source.fields, volatile);
+  const identity = copied ? null : rowIdentity(first.rows, source.fields, volatile, { windowed: first.windowed });
 
   for (const i of todo) {
     const iterCtx = {
