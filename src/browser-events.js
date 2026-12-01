@@ -123,6 +123,8 @@ function watchPageEvents(page, { downloadsDir = null, onWarning }) {
       return { downloads, failures };
     },
     dispose() {
+      // A wait left over from a step that failed would keep the program running.
+      for (const done of [...waiting]) done(false);
       context.off('page', watch);
       for (const [target, event, fn] of listeners) target.off(event, fn);
     },
