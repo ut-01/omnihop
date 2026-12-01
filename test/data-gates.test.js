@@ -29,7 +29,7 @@ async function withSite(opts, fn) {
 
 test('DATA_SUSPECT is exit code 15 and no existing code moved', () => {
   assert.deepStrictEqual({ ...EXIT_CODE }, {
-    OK: 0, DRIFT_BROKEN: 10, SELECTOR_UNRESOLVED: 11, ZERO_ACTIONS: 12, ABORTED: 13, ASSERT_FAILED: 14, DATA_SUSPECT: 15, SECURITY_BLOCKED: 16,
+    OK: 0, DRIFT_BROKEN: 10, SELECTOR_UNRESOLVED: 11, ZERO_ACTIONS: 12, ABORTED: 13, ASSERT_FAILED: 14, DATA_SUSPECT: 15, SECURITY_BLOCKED: 16, HANDLER_FAILED: 17,
   });
 });
 

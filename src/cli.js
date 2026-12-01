@@ -22,6 +22,8 @@ const {
 const { loadConfig, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
 const { resolveSecurity, inspectFlow, assertPreflight } = require('./security');
 const { validateFlow } = require('./flow-validate');
+const { loadHandlersFile, resolveMaxCalls } = require('./handlers');
+const { walkSteps } = require('./steps');
 // index.js's play() - the same orchestration `play --id=<id>` runs (config resolution,
 // Xvfb setup, drift capture, run-record writing) - reused as-is for each site `run --all`
 // touches, rather than re-implemented here. See index.js's own header comment for why it
@@ -53,7 +55,9 @@ Usage: node src/cli.js <command> [options]
                                  the output file only from a run that exits 0; otherwise
                                  they go to <name>.rejected.<time>.<ext>. With a --times
                                  the baseline was not made with, they go to
-                                 <name>.times-<n>.<ext>.
+                                 <name>.times-<n>.<ext>. 17 a "call" step's handler
+                                 failed or timed out, or the call limit was reached
+                                 (ranks after 14 and before 15); nothing is published.
   verify --id <id>               Replay and report, without updating the fingerprint.
                                  Sets flow.json's "verified". Rows go to
                                  <name>.verify.<ext>, never the real output.
@@ -117,6 +121,14 @@ Options:
                                  ~/.omnihop/security.json; without one, no secret is typed
                                  and no file: page is opened. Never read from flow.json or
                                  omnihop.config.json.
+  --handlers <file>              play/verify/run. A CommonJS file exporting the functions
+                                 that "call" steps name: module.exports = { name: async
+                                 (ctx, args) => {} }. It is code and runs with your full
+                                 user permissions. Never read from flow.json, a config
+                                 file or the environment.
+  --handlers-allow-page          Also give handlers the raw Playwright page (ctx.page).
+                                 Without it they get read-only helpers only.
+  --max-handler-calls <n>        How many handler calls one run may make. Default 1000.
   --force                        init only. Overwrite an existing omnihop.config.json
                                  instead of refusing to run.
   --all                          run only. Required - batch-plays every recorded site
@@ -185,10 +197,26 @@ const securityFrom = (args) => resolveSecurity({ securityFile: args.security });
 // name none" (config's repeat.defaultTimes), and doing it here keeps that distinction
 // visible instead of hiding a mutation inside the config loader.
 function overrideTimes(steps, times) {
-  for (const step of steps || []) {
+  walkSteps(steps, (step) => {
     if (step.kind === 'repeat') step.times = times;
-    if (step.body) overrideTimes(step.body, times);
-  }
+  });
+}
+
+// What `call` steps need, from the command line and nowhere else.
+function handlerOptionsFrom(args) {
+  const maxHandlerCalls = args.maxHandlerCalls === undefined ? undefined : resolveMaxCalls(Number(args.maxHandlerCalls));
+  return {
+    handlers: args.handlers === undefined ? undefined : loadHandlersFile(args.handlers),
+    handlersAllowPage: args.handlersAllowPage,
+    maxHandlerCalls,
+  };
+}
+
+// A handler may leave a connection or timer open, or never return. A scheduled run must
+// still end: give the process this long to drain, then stop it with the run's exit code.
+const HANDLER_EXIT_GRACE_MS = 3000;
+function exitAfterHandlers() {
+  setTimeout(() => process.exit(process.exitCode ?? 0), HANDLER_EXIT_GRACE_MS).unref();
 }
 
 // The subset of a resolved config that interpret.js's runFlow (and, via it, verifyFlow)
@@ -328,7 +356,8 @@ async function cmdVerify(args) {
   setLogFormat(configWithCliArgs.log.format);
 
   const security = securityFrom(args);
-  assertPreflight(flow, { security });
+  const handlerOptions = handlerOptionsFrom(args);
+  assertPreflight(flow, { security, ...handlerOptions });
 
   // Resolved and persisted BEFORE any `--times` override below - that override is a
   // one-off smoke-run convenience and must never leak into the saved flow.json.
@@ -353,6 +382,7 @@ async function cmdVerify(args) {
       quality: configWithCliArgs.quality,
       siteId: args.id,
       security,
+      ...handlerOptions,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
     }));
@@ -380,7 +410,8 @@ async function cmdPlay(args) {
   const configWithCliArgs = loadConfig({ cwd: process.cwd(), flow, cliOverrides: { sitesDir: args.sitesDir }, cliArgs: args });
   setLogFormat(configWithCliArgs.log.format);
   const security = securityFrom(args);
-  assertPreflight(flow, { security });
+  const handlerOptions = handlerOptionsFrom(args);
+  assertPreflight(flow, { security, ...handlerOptions });
 
   if (args.times !== undefined) overrideTimes(flow.steps, args.times);
   if (!flow.verified) logWarn('this flow has never passed verification; run `verify --id ' + args.id + '` before trusting it');
@@ -405,6 +436,7 @@ async function cmdPlay(args) {
       savedProfile: !!profileDir,
       security,
       artifactsDir: paths.failures,
+      ...handlerOptions,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
     });
@@ -628,7 +660,7 @@ function enumerateSitesForRun(sitesDir, tag) {
 // batch collapse onto that same one file, each site's write silently clobbering the
 // last. Each site keeps its own resolved output.path (its per-site default, or whatever
 // its own omnihop.config.json/flow.config set) instead.
-function playOptionsForRunAll(siteId, args, security) {
+function playOptionsForRunAll(siteId, args, security, handlerOptions) {
   const browserArgs = [];
   if (args.disableDevShmUsage) browserArgs.push('--disable-dev-shm-usage');
   if (args.disableGpu) browserArgs.push('--disable-gpu');
@@ -637,6 +669,7 @@ function playOptionsForRunAll(siteId, args, security) {
   return {
     siteId,
     security,
+    ...handlerOptions,
     sitesDir: args.sitesDir,
     headless: args.headless,
     times: args.times,
@@ -678,6 +711,7 @@ function describeExitCode(exitCode) {
     case EXIT_CODE.DRIFT_BROKEN: return 'drift BROKEN';
     case EXIT_CODE.SELECTOR_UNRESOLVED: return 'selector unresolved';
     case EXIT_CODE.ASSERT_FAILED: return 'assertion failed';
+    case EXIT_CODE.HANDLER_FAILED: return 'handler failed';
     case EXIT_CODE.DATA_SUSPECT: return 'data suspect';
     case EXIT_CODE.ABORTED: return 'aborted or a step failed';
     case EXIT_CODE.ZERO_ACTIONS: return 'zero actions ran';
@@ -691,9 +725,9 @@ function describeExitCode(exitCode) {
 // caught HERE, not just a non-zero exitCode in play()'s normal return. Both paths reduce
 // to the same { siteId, exitCode, ok, error } shape so the summary/aggregation logic
 // below doesn't need to know which one happened.
-async function runOneSiteForBatch(siteId, args, security) {
+async function runOneSiteForBatch(siteId, args, security, handlerOptions) {
   try {
-    const result = await playSite(playOptionsForRunAll(siteId, args, security));
+    const result = await playSite(playOptionsForRunAll(siteId, args, security, handlerOptions));
     const { exitCode, ok, reasons, rejectedPath, sidePath, timesNote } = result;
     return { siteId, exitCode, ok, error: null, reasons: sidePath ? [timesNote] : reasons, rowsPath: rejectedPath || sidePath };
   } catch (err) {
@@ -723,6 +757,7 @@ async function cmdRun(args) {
 
   // Once for the whole batch: a bad policy file stops it before any site starts.
   const security = securityFrom(args);
+  const handlerOptions = handlerOptionsFrom(args);
   const siteIds = enumerateSitesForRun(resolvedSitesDir, args.tag);
   const concurrency = Math.max(1, Number.isFinite(args.concurrency) ? args.concurrency : 1);
 
@@ -755,7 +790,7 @@ async function cmdRun(args) {
     );
   }
 
-  const results = await runWithConcurrency(siteIds, concurrency, (siteId) => runOneSiteForBatch(siteId, args, security));
+  const results = await runWithConcurrency(siteIds, concurrency, (siteId) => runOneSiteForBatch(siteId, args, security, handlerOptions));
 
   let succeeded = 0;
   for (const r of results) {
@@ -1059,6 +1094,9 @@ async function main() {
       out: { type: 'string' },
       'sites-dir': { type: 'string' },
       security: { type: 'string' },
+      handlers: { type: 'string' },
+      'handlers-allow-page': { type: 'boolean' },
+      'max-handler-calls': { type: 'string' },
       display: { type: 'string' },
       screen: { type: 'string' },
       'disable-dev-shm-usage': { type: 'boolean' },
@@ -1103,6 +1141,10 @@ async function main() {
     sitesDir: values['sites-dir'],
     // The approvals file; an empty value is refused rather than ignored.
     security: values.security,
+    // For `call` steps. An empty file path is refused rather than ignored.
+    handlers: values.handlers,
+    handlersAllowPage: values['handlers-allow-page'] ?? false,
+    maxHandlerCalls: values['max-handler-calls'],
     // Passed straight through to ensureDisplay() as { mode, screen }; undefined means
     // "use its defaults" ('auto' mode, 1920x1080x24 screen).
     display: values.display,
@@ -1136,6 +1178,7 @@ async function main() {
   // id of its own - each site it touches sets this itself via play() - so it is
   // deliberately left unset here.
   if (args.id) setLogSiteId(args.id);
+  if (args.handlers !== undefined) handlersInUse = true;
 
   if (command === 'record') return cmdRecord(args);
   if (command === 'play') return cmdPlay(args);
@@ -1150,7 +1193,11 @@ async function main() {
   if (command === 'accept') return cmdAccept(args);
 }
 
-main().catch((err) => {
+let handlersInUse = false;
+
+main().then(() => {
+  if (handlersInUse) exitAfterHandlers();
+}).catch((err) => {
   logError(err.message);
   if (err.rejectedPath) {
     logError(`rows collected before the failure are in ${path.relative(process.cwd(), err.rejectedPath)}; the real output was left untouched`);

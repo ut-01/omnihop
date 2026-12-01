@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeAtomic, appendLinesAtomic } = require('./files');
+const { childLists, walkSteps } = require('./steps');
 
 const WARNING_DROP_RATIO = 0.5;
 
@@ -28,37 +29,51 @@ function fingerprintPath(siteId, sitesDir) {
 function driftSelectorsFor(flow) {
   if (Array.isArray(flow.driftSelectors) && flow.driftSelectors.length) return flow.driftSelectors;
 
-  const out = [];
-  const seen = new Set();
-  const add = (name, selector) => {
-    if (!selector || seen.has(selector)) return;
-    seen.add(selector);
-    out.push({ name, selector });
+  const bySelector = new Map();
+  const add = (name, selector, conditional) => {
+    if (!selector) return;
+    const known = bySelector.get(selector);
+    if (!known) bySelector.set(selector, { name, selector, ...(conditional && { conditional }) });
+    // Used outside a branch as well: it is expected on every run.
+    else if (!conditional) delete known.conditional;
   };
 
-  const walk = (steps, prefix) => {
+  const walk = (steps, prefix, conditional) => {
     (steps || []).forEach((step, i) => {
       const at = `${prefix}${i}`;
       if (step.kind === 'foreach') {
-        add(`foreach[${at}].parent`, step.parentSelectors?.[0]);
-        add(`foreach[${at}].items`, step.itemSelectors?.[0]);
-        walk(step.body, `${at}.`);
+        add(`foreach[${at}].parent`, step.parentSelectors?.[0], conditional);
+        add(`foreach[${at}].items`, step.itemSelectors?.[0], conditional);
       } else if (step.kind === 'repeat') {
-        add(`repeat[${at}].advance`, step.untilGone);
-        walk(step.body, `${at}.`);
+        add(`repeat[${at}].advance`, step.untilGone, conditional);
+      }
+      for (const { key, steps: nested } of childLists(step)) {
+        if (key === 'body') walk(nested, `${at}.`, conditional);
+        else walk(nested, `${at}.${key}.`, true);
       }
     });
   };
 
-  walk(flow.steps, '');
-  return out;
+  walk(flow.steps, '', false);
+  return [...bySelector.values()];
+}
+
+// True when the flow has lists and every one of them sits inside an if branch.
+function onlyConditionalLists(steps) {
+  const lists = [];
+  walkSteps(steps, (step, { conditional }) => {
+    if (step.kind === 'foreach') lists.push(conditional);
+  });
+  return lists.length > 0 && lists.every(Boolean);
 }
 
 // Counts how many elements each watched selector matches on the page in its current
 // state, plus the run's own loop counters. That is the whole structural snapshot.
 async function captureFingerprint(page, flow, stats = {}) {
   const selectorCounts = {};
-  for (const { name, selector } of driftSelectorsFor(flow)) {
+  const watched = driftSelectorsFor(flow);
+  const conditionalSelectors = watched.filter((w) => w.conditional).map((w) => w.name);
+  for (const { name, selector } of watched) {
     try {
       selectorCounts[name] = await page.locator(selector).count();
     } catch {
@@ -71,6 +86,9 @@ async function captureFingerprint(page, flow, stats = {}) {
     selectorCounts,
     foreachIterations: stats.foreachIterations ?? 0,
     repeatIterations: stats.repeatIterations ?? 0,
+    // What an untaken branch may legitimately leave at zero.
+    ...(conditionalSelectors.length && { conditionalSelectors }),
+    ...(onlyConditionalLists(flow.steps) && { conditionalForeach: true }),
   };
 }
 
@@ -134,7 +152,7 @@ function classifyDrift(previous, current) {
       name: 'foreachIterations',
       previousCount: previous.foreachIterations,
       currentCount: 0,
-      severity: 'BROKEN',
+      severity: current.conditionalForeach ? 'WARNING' : 'BROKEN',
       reason: 'run processed 0 items; the previous run processed more than 0',
     });
   }
@@ -148,7 +166,7 @@ function classifyDrift(previous, current) {
         name,
         previousCount,
         currentCount,
-        severity: 'BROKEN',
+        severity: current.conditionalSelectors?.includes(name) ? 'WARNING' : 'BROKEN',
         reason: `selector "${name}" matched ${previousCount} element(s) last run, 0 this run`,
       });
       continue;

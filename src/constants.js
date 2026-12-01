@@ -49,7 +49,10 @@ const EXIT_CODE = {
   // site still looks the same, but the data looks wrong". Checked in priority just after
   // SELECTOR_UNRESOLVED and before ABORTED - see post-run.js's finishPlay.
   DATA_SUSPECT: 15, // a data quality gate failed (quality.js): a field read empty, or rows
-  // dropped sharply. Priority: after ASSERT_FAILED and before ABORTED.
+  // dropped sharply. Priority: after HANDLER_FAILED and before ABORTED.
+  HANDLER_FAILED: 17, // a `call` step's handler threw or timed out, or the per-run call
+  // limit was reached. The run stops there and publishes nothing. Priority: after
+  // ASSERT_FAILED and before DATA_SUSPECT.
 };
 
 module.exports = {
@@ -110,6 +113,16 @@ module.exports = {
   // action ran on that row, otherwise until the list's budget below is used up.
   LATER_FIELD_WAIT_MS: 400,
   LATER_FIELD_BUDGET_MS: 2000,
+
+  // How long an `if` condition waits, once the page is quiet, before it answers.
+  CONDITION_TIMEOUT_MS: 3000,
+  CONDITION_TYPES: ['exists', 'not-exists', 'visible', 'text-contains', 'url-contains'],
+  // How many `if` steps may sit inside one another.
+  MAX_IF_DEPTH: 10,
+
+  // A `call` step's default timeout, and how many calls one run may make.
+  HANDLER_TIMEOUT_MS: 30000,
+  MAX_HANDLER_CALLS: 1000,
 
   // The values a step's waitFor.state may take.
   WAIT_FOR_STATES: ['visible', 'hidden', 'changed'],

@@ -17,6 +17,8 @@
 // resolveSecrets() is the unchecked substitution underneath and enforces nothing.
 const { PolicyError, assertSecretsApproved, normalizeSecurity } = require('./policy');
 
+const { walkSteps } = require('./steps');
+
 const PLACEHOLDER = /\{\{env:([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
 // Anything that opens like a placeholder but is not exactly one.
 const MALFORMED = /\{\{\s*env\b/i;
@@ -57,17 +59,6 @@ function resolveSecrets(text, env = process.env) {
   });
 }
 
-// Visits every step, nested bodies included, skipping anything that is not a step.
-function walkSteps(steps, visit, prefix = 'steps') {
-  if (!Array.isArray(steps)) return;
-  steps.forEach((step, index) => {
-    if (!step) return;
-    const where = `${prefix}[${index}]`;
-    visit(step, where);
-    walkSteps(step.body, visit, `${where}.body`);
-  });
-}
-
 const fillText = (step) => (
   step.kind === 'action' && step.action?.name === 'fill' && typeof step.action.text === 'string'
     ? step.action.text
@@ -76,7 +67,7 @@ const fillText = (step) => (
 
 // Recursively walks a flow's steps collecting every `{{env:NAME}}` reference found
 // in any fill step's text, for a preflight check (fail before launching a browser,
-// not mid-run). Same recursion shape as cli.js's overrideTimes().
+// not mid-run).
 function findSecretRefs(steps) {
   const names = new Set();
   walkSteps(steps, (step) => {
@@ -271,7 +262,7 @@ function preflightSecrets(steps, { env = process.env, security } = {}) {
   const approvals = normalizeSecurity(security).env;
   const names = findSecretRefs(steps);
   const malformed = [];
-  walkSteps(steps, (step, where) => {
+  walkSteps(steps, (step, { where }) => {
     const text = fillText(step);
     if (text !== null && isMalformed(text)) malformed.push(where);
   });

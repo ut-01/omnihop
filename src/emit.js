@@ -9,7 +9,9 @@
 // action lines and deleting excluded ones with `text.split(line).join('')`, a global
 // delete that could corrupt any line that happened to share a substring. Generating a
 // throwaway view from a structured source has none of those failure modes.
-const { REPEAT_DEFAULT_TIMES } = require('./constants');
+const { REPEAT_DEFAULT_TIMES, CONDITION_TIMEOUT_MS } = require('./constants');
+const { inlineBranches } = require('./steps');
+const { selectorsOf } = require('./condition');
 
 const q = (value) => JSON.stringify(value);
 
@@ -89,7 +91,7 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
 
     if (step.kind === 'foreach') {
       const nested = depth === 0 ? 'item' : `item${depth + 1}`;
-      const hasFields = (step.body || []).some((s) => s.kind === 'extract');
+      const hasFields = inlineBranches(step.body).some((s) => s.kind === 'extract');
       lines.push(`${pad}{`);
       lines.push(`${pad}  const parent = page.locator(${q(step.parentSelectors?.[0])});`);
       lines.push(`${pad}  const items = parent.locator(${q(step.itemSelectors?.[0])});`);
@@ -101,6 +103,37 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
       if (hasFields) lines.push(`${pad}    records.push(row);`);
       lines.push(`${pad}  }`);
       lines.push(`${pad}}`);
+      continue;
+    }
+
+    if (step.kind === 'if') {
+      const condition = step.condition || {};
+      const relative = condition.relativeSelectors !== undefined || step.scope === 'item';
+      const base = step.scope === 'detail' ? 'detailPage' : 'page';
+      const primary = selectorsOf(condition)[0];
+      const target = relative
+        ? (primary === '' ? itemVar : `${itemVar}.locator(${q(primary)})`)
+        : `${base}.locator(${q(primary)})`;
+      const test = {
+        exists: `await ${target}.count() > 0`,
+        'not-exists': `await ${target}.count() === 0`,
+        visible: `await ${target}.first().isVisible()`,
+        'text-contains': `(await ${target}.first().innerText()).includes(${q(condition.value)})`,
+        'url-contains': `${base}.url().includes(${q(condition.value)})`,
+      }[condition.type] ?? 'false /* unknown condition type */';
+      lines.push(`${pad}// replay waits for a quiet page, then up to ${condition.timeoutMs ?? CONDITION_TIMEOUT_MS} ms, before answering`);
+      lines.push(`${pad}if (${test}) {`);
+      lines.push(...emitSteps(step.then, indent + 2, itemVar, depth));
+      if (step.else?.length) {
+        lines.push(`${pad}} else {`);
+        lines.push(...emitSteps(step.else, indent + 2, itemVar, depth));
+      }
+      lines.push(`${pad}}`);
+      continue;
+    }
+
+    if (step.kind === 'call') {
+      lines.push(`${pad}// call handler ${q(step.handler)} with args ${q(step.args ?? {})} (its code comes only from --handlers)`);
       continue;
     }
 

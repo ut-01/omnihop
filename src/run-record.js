@@ -71,6 +71,9 @@ function buildRunRecord({
     fallbacks: stats?.fallbacks ?? [],
     warnings: stats?.warnings ?? [],
     errors: stats?.errors ?? [],
+    // Which way each `if` went, and every `call` (its output redacted).
+    branches: stats?.branches ?? [],
+    calls: stats?.calls ?? [],
     aborted: stats?.aborted ?? null,
     drift: driftStatus ? { status: driftStatus, issues: driftIssues || [] } : null,
     outputPath,
