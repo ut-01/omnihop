@@ -25,7 +25,7 @@ const { emitFlow, refreshFlowView } = require('./src/emit');
 const { reportSavedProfileSteps } = require('./src/saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./src/post-run');
 const drift = require('./src/drift');
-const { probeRequiresHeaded } = require('./src/headless-probe');
+const { settleHeadedness } = require('./src/headless-probe');
 const { setLogFormat, setLogSiteId } = require('./src/log');
 const { ensureDisplay } = require('./src/display');
 const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
@@ -74,6 +74,7 @@ function configOverridesFrom(options = {}) {
       settleMs: options.settleMs,
       probeMs: options.probeMs,
       quietMs: options.quietMs,
+      runMs: options.maxRunMs,
     },
     delays: {
       minMs: options.minDelayMs,
@@ -123,6 +124,7 @@ function runFlowOptionsFrom(config) {
     resolveWaitMs: config.timeouts.resolveWaitMs,
     settleTimeoutMs: config.timeouts.settleMs,
     quietMs: config.timeouts.quietMs,
+    maxRunMs: config.timeouts.runMs,
     minDelayMs: config.delays.minMs,
     maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
@@ -133,18 +135,11 @@ function runFlowOptionsFrom(config) {
   };
 }
 
-// Sets flow.requiresHeaded, either from an explicit override or from the "curl
-// equivalent" probe. Mirrors cli.js's resolveRequiresHeaded, minus the narration
-// (logInfo) - a library caller gets the result on `flow.requiresHeaded` and, from
-// record()/verify(), on the returned object; it does not need it printed for it.
+// Mirrors cli.js's resolveRequiresHeaded, minus the narration (logInfo) - a library caller
+// gets the result on `flow.requiresHeaded` and, from record()/verify(), on the returned
+// object; it does not need it printed for it.
 async function resolveRequiresHeaded(flow, options, config, security) {
-  if (options.requiresHeaded !== undefined) {
-    flow.requiresHeaded = options.requiresHeaded;
-    return { requiresHeaded: options.requiresHeaded, reason: 'set explicitly via options.requiresHeaded' };
-  }
-  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs, security });
-  flow.requiresHeaded = probe.requiresHeaded;
-  return probe;
+  return settleHeadedness(flow, options.requiresHeaded, { timeoutMs: config?.timeouts?.probeMs, security });
 }
 
 // Reads and parses sites/<id>/flow.json under an already-RESOLVED sitesDir. Split from

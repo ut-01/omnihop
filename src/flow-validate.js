@@ -10,7 +10,7 @@ const { childLists } = require('./steps');
 
 const KNOWN_KINDS = new Set(['action', 'repeat', 'foreach', 'extract', 'assert', 'if', 'call']);
 const SCOPES = ['page', 'item', 'detail'];
-const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate']);
+const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate', 'goBack']);
 const KNOWN_ACTION_NAMES = new Set(['click', 'check', 'uncheck', 'fill', 'press', 'select', 'hover', ...PAGE_LEVEL_ACTIONS]);
 const KNOWN_ASSERT_CHECK_TYPES = new Set(['text-equals', 'text-contains', 'count', 'attribute', 'url']);
 
@@ -31,7 +31,7 @@ function checkDuration(value, label, errors, { positive = false } = {}) {
 const COMMON_KEYS = ['kind', 'timeoutMs', 'pauseMs', 'waitFor', 'comment', 'note', 'description'];
 const TARGET_KEYS = ['scope', 'selectors', 'relativeSelectors', 'ariaSnapshot'];
 const STEP_KEYS = {
-  action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList', 'optional'],
+  action: [...TARGET_KEYS, 'action', 'opensDetail', 'returnsToList', 'optional', 'opensTab', 'download', 'dialogs'],
   extract: [...TARGET_KEYS, 'key', 'optional'],
   assert: [...TARGET_KEYS, 'check', 'message'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
@@ -146,7 +146,12 @@ function validateStepKeys(step, stepPath, errors) {
     checkDuration(step.timeoutMs, `${stepPath}: timeoutMs`, errors, { positive: true });
   }
   checkDuration(step.pauseMs, `${stepPath}: pauseMs`, errors);
-  for (const [kind, flag] of [['action', 'optional'], ['extract', 'optional'], ['repeat', 'allowNoopAdvance']]) {
+  if (step.kind === 'action' && step.dialogs !== undefined) {
+    const valid = Array.isArray(step.dialogs) && step.dialogs.every((d) => d && typeof d.accept === 'boolean'
+      && (d.text === undefined || typeof d.text === 'string'));
+    if (!valid) errors.push(`${stepPath}: "dialogs" must be a list like [{ "accept": true, "text": "optional" }]`);
+  }
+  for (const [kind, flag] of [['action', 'optional'], ['action', 'opensTab'], ['action', 'download'], ['extract', 'optional'], ['repeat', 'allowNoopAdvance']]) {
     if (step.kind === kind && step[flag] !== undefined && typeof step[flag] !== 'boolean') {
       errors.push(`${stepPath}: ${flag} must be a boolean, got ${JSON.stringify(step[flag])}`);
     }

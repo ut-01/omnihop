@@ -84,6 +84,7 @@ const {
   SETTLE_TIMEOUT_MS,
   HEADLESS_PROBE_TIMEOUT_MS,
   QUIET_MS,
+  MAX_RUN_MS,
   MIN_DELAY_MS,
   MAX_DELAY_MS,
 } = require('./constants');
@@ -164,6 +165,7 @@ const DEFAULTS = {
     settleMs: SETTLE_TIMEOUT_MS,
     probeMs: HEADLESS_PROBE_TIMEOUT_MS,
     quietMs: QUIET_MS,
+    runMs: MAX_RUN_MS,
   },
 
   // The politeness delay after a real page load, picked at random from this range.
@@ -254,6 +256,7 @@ const TYPES = {
 
   'timeouts.resolveWaitMs': { type: 'number' },
   'timeouts.settleMs': { type: 'number' },
+  'timeouts.runMs': { type: 'number' },
   'timeouts.probeMs': { type: 'number' },
   'timeouts.quietMs': { type: 'number' },
 

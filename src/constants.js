@@ -55,7 +55,11 @@ const EXIT_CODE = {
   // ASSERT_FAILED and before DATA_SUSPECT.
 };
 
+// The longest one replay may take before it is stopped (timeouts.runMs).
+const MAX_RUN_MS = 60 * 60 * 1000;
+
 module.exports = {
+  MAX_RUN_MS,
   MARKER_PREFIX,
   CHROMIUM_ARGS,
   EXIT_CODE,

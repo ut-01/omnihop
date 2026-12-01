@@ -37,4 +37,21 @@ async function probeRequiresHeaded(url, { timeoutMs = HEADLESS_PROBE_TIMEOUT_MS,
   }
 }
 
-module.exports = { probeRequiresHeaded };
+// Sets flow.requiresHeaded and says why. A choice somebody made (--requires-headed) is
+// remembered: a later check must not replace it with a guess, which would send the next
+// scheduled run back to headless without anyone noticing.
+async function settleHeadedness(flow, explicit, probeOptions) {
+  if (explicit !== undefined) {
+    flow.requiresHeaded = explicit;
+    flow.requiresHeadedSetByUser = true;
+    return { requiresHeaded: explicit, reason: 'set explicitly' };
+  }
+  if (flow.requiresHeadedSetByUser) {
+    return { requiresHeaded: !!flow.requiresHeaded, reason: 'keeping the earlier explicit choice' };
+  }
+  const probe = await probeRequiresHeaded(flow.startUrl, probeOptions);
+  flow.requiresHeaded = probe.requiresHeaded;
+  return probe;
+}
+
+module.exports = { probeRequiresHeaded, settleHeadedness };

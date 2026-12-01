@@ -68,7 +68,7 @@ const DOCUMENTED_DEFAULTS = {
   },
   display: { mode: 'auto', screen: '1920x1080x24' },
   profile: { persist: true, clearTracking: false, dir: null, reuseForUnstamped: false },
-  timeouts: { resolveWaitMs: 8000, settleMs: 10000, probeMs: 10000, quietMs: 500 },
+  timeouts: { resolveWaitMs: 8000, settleMs: 10000, probeMs: 10000, quietMs: 500, runMs: 3600000 },
   delays: { minMs: 500, maxMs: 1500 },
   repeat: { defaultTimes: 5, maxTimes: 50 },
   quality: { strict: true, maxRowDropRatio: 0.5, maxIterationDropRatio: 0.25 },

@@ -72,6 +72,31 @@ function setVerified(siteDir, verified) {
   files.writeAtomic(flowPath, JSON.stringify(flow, null, 2));
 }
 
+const STAGED = '.partial-';
+
+// Left by a run that was killed. The caller holds the site's lock.
+function sweepStagedDownloads(root) {
+  if (!fs.existsSync(root)) return;
+  for (const name of fs.readdirSync(root)) {
+    if (name.startsWith(STAGED)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  }
+}
+
+// Moves a run's downloaded files into `target` (null: discards them). Returns their paths.
+function deliverDownloads(staged, target) {
+  if (!fs.existsSync(staged)) return [];
+  const moved = [];
+  if (target) {
+    fs.mkdirSync(target, { recursive: true });
+    for (const name of fs.readdirSync(staged)) {
+      files.moveFile(path.join(staged, name), path.join(target, name));
+      moved.push(path.join(target, name));
+    }
+  }
+  fs.rmSync(staged, { recursive: true, force: true });
+  return moved;
+}
+
 // Call BEFORE the run: takes the locks and clears any pending approval. `runOptions` goes
 // into runFlow()/verifyFlow() so rows stream to disk as they are produced.
 function openOutput({ config, siteId, siteDir, command }) {
@@ -93,6 +118,10 @@ function openOutput({ config, siteId, siteDir, command }) {
     fs.rmSync(path.join(siteDir, PENDING_FILE), { force: true });
 
     const partial = `${staging}.${files.unique()}.partial`;
+    // Downloaded files follow the rows: only a passing play puts them in downloads/.
+    const downloadsRoot = path.join(siteDir, 'downloads');
+    sweepStagedDownloads(downloadsRoot);
+    const stagedDownloads = path.join(downloadsRoot, `${STAGED}${files.unique()}`);
     const sibling = (tag) => (direct
       ? path.join(siteDir, `output.${tag}.${format}`)
       : siblingPath(finalPath, tag));
@@ -133,12 +162,20 @@ function openOutput({ config, siteId, siteDir, command }) {
       format,
       append,
       dedupeKey: config.output.dedupeKey,
-      runOptions: { outputPath: partial, outputFormat: format },
+      runOptions: { outputPath: partial, outputFormat: format, downloadsDir: stagedDownloads },
       release,
 
       // kind: 'publish' | 'reject' | 'side' | 'verify' | 'discard'
       publish(kind, records = [], { times } = {}) {
         const written = { outputPath: null, rejectedPath: null, sidePath: null };
+        const folder = {
+          publish: '', verify: 'verify', side: `times-${times}`,
+          reject: `rejected.${sanitizeTimestamp(startedAt.toISOString())}`,
+        }[kind];
+        const target = folder === undefined ? null : path.join(downloadsRoot, folder);
+        // An older verify run's files must not pass for this run's.
+        if (isVerify) fs.rmSync(path.join(downloadsRoot, 'verify'), { recursive: true, force: true });
+        written.downloads = deliverDownloads(stagedDownloads, target);
         if (kind === 'discard') {
           fs.rmSync(partial, { force: true });
           // An older verify file must not pass for this run's.
@@ -262,7 +299,8 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
   const handlerFailures = stats.errors.filter((e) => e.type === 'HANDLER_FAILED').length;
   // A failed handler stops the run where it is: processing no items is its doing, not drift.
   const compared = handlerFailures && previous ? { ...previous, foreachIterations: 0 } : previous;
-  const { status: driftStatus, issues: driftIssues } = stats.emptyList
+  // A run stopped at its time limit never reached a page worth comparing.
+  const { status: driftStatus, issues: driftIssues } = stats.emptyList || stats.timedOut
     ? { status: null, issues: [] }
     : drift.classifyDrift(compared, fingerprint);
 
@@ -314,7 +352,7 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
   const before = previous?.quality;
   const offTimes = times != null && !!before && (before.times ?? null) !== times;
   const kind = !ok ? 'reject' : offTimes ? 'side' : 'publish';
-  const { outputPath, rejectedPath, sidePath } = output.publish(kind, stats.records, { times });
+  const { outputPath, rejectedPath, sidePath, downloads } = output.publish(kind, stats.records, { times });
 
   // The baseline only moves on a run that passed everything, was not suspect (which a run
   // can be and still pass, with quality.strict off) and was published as the real thing.
@@ -394,6 +432,7 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
     rejectedPath,
     sidePath,
     runRecordPath,
+    downloads,
   };
 }
 
@@ -413,7 +452,7 @@ function finishPlay(run) {
 // `result` is verifyFlow()'s return value. Never touches the baseline.
 function finishVerify({ siteId, siteDir, result, output, startedAt, runStart }) {
   try {
-    const { outputPath } = output.publish('verify', result.stats.records);
+    const { outputPath, downloads } = output.publish('verify', result.stats.records);
     setVerified(siteDir, result.ok);
     const exitCode = result.ok ? 0 : 1;
     const runRecordPath = writeRunRecord(siteDir, buildRunRecord({
@@ -426,7 +465,7 @@ function finishVerify({ siteId, siteDir, result, output, startedAt, runStart }) 
       outputPath,
       quality: result.quality,
     }));
-    return { outputPath, exitCode, runRecordPath };
+    return { outputPath, exitCode, runRecordPath, downloads };
   } catch (err) {
     output.fail(err);
     throw err;

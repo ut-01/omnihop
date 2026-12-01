@@ -28,6 +28,7 @@ const {
 } = require('./secrets');
 const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./policy');
 const { assertLanded, gotoAllowed } = require('./security');
+const { watchPageEvents } = require('./browser-events');
 const { createChunkedWriter } = require('./output');
 const { walkSteps, inlineBranches } = require('./steps');
 const { evaluateCondition, describeCondition } = require('./condition');
@@ -48,6 +49,7 @@ const {
   FIELD_WAIT_MS,
   LATER_FIELD_WAIT_MS,
   LATER_FIELD_BUDGET_MS,
+  MAX_RUN_MS,
   ACTIVITY_GRACE_MS,
   DOM_QUIET_MS,
   ITEM_QUIET_MS,
@@ -57,9 +59,8 @@ const {
 // unless the step states its own timeoutMs.
 const OPTIONAL_WAIT_MS = 2000;
 
-// Actions Playwright records that describe the recording session itself rather than
-// something to replay against a locator.
-const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate']);
+// Actions with no element to resolve: they describe the page or the recording session.
+const PAGE_LEVEL_ACTIONS = new Set(['openPage', 'closePage', 'navigate', 'goBack']);
 
 // Returned by a step runner that did nothing, so its waitFor/pauseMs do not apply.
 const SKIPPED = Symbol('skipped');
@@ -99,6 +100,8 @@ function newStats() {
     fieldReads: Object.create(null),
     // The repeats whose advance step sits inside an if and never ran.
     advancesNeverRun: [],
+    // Files the pages handed over, as { name, path, bytes }.
+    downloads: [],
     // Per field extracted inside an if branch: see quality.js#buildProfile.
     // No prototype: a field may be called "constructor".
     conditionalFields: Object.create(null),
@@ -242,6 +245,8 @@ function redactError(ctx, err) {
 }
 
 function note(ctx, bucket, rawEntry) {
+  // A run that hit its time limit has already been reported.
+  if (ctx.opts.cancelled) return;
   // `path` and `type` are likewise ours: a short secret must not rewrite them.
   const { path: stepPath = ctx.path, type, ...detail } = rawEntry;
   const entry = { path: stepPath, ...(type !== undefined && { type }), ...ctx.opts.secrets.redactDeep(detail) };
@@ -390,6 +395,65 @@ function malformed(message) {
   return err;
 }
 
+// A target that is on the page but hidden, as an item of a menu that opens on hover is:
+// hover what encloses it, nearest first, until it shows. The recorder does not record
+// hovering, so without this such a step could never replay.
+async function revealByHover(scope, selectors) {
+  for (const selector of selectors || []) {
+    try {
+      const hidden = scope.locator(selector);
+      if ((await hidden.count()) !== 1 || await hidden.isVisible()) continue;
+      const ancestors = hidden.locator('xpath=ancestor::*');
+      let tries = 0;
+      for (let i = (await ancestors.count()) - 1; i >= 0 && tries < 3; i -= 1) {
+        const ancestor = ancestors.nth(i);
+        if (!(await ancestor.isVisible())) continue;
+        if (await ancestor.evaluate((el) => el === document.body || el === document.documentElement)) break;
+        tries += 1;
+        await ancestor.hover({ timeout: 1000 });
+        await sleep(150);
+        if (await hidden.isVisible()) return true;
+      }
+    } catch { /* try the next candidate; the normal resolve reports the failure */ }
+  }
+  return false;
+}
+
+// A click that opened a new tab when recorded. The new tab's address is opened in the page
+// the flow is already on, so every later step (and a recorded return) works on one page.
+async function followNewTab(ctx, step, page, popupPromise) {
+  const popup = await popupPromise;
+  // The site now opens it in place, or opened nothing: the next step will tell.
+  if (!popup) return;
+  await popup.waitForURL((url) => url.href !== 'about:blank', {
+    waitUntil: 'commit', timeout: step.timeoutMs ?? ctx.opts.resolveWaitMs,
+  }).catch(() => {});
+  const url = popup.url();
+  await popup.close().catch(() => {});
+  if (!/^(https?|file):/i.test(url)) {
+    const err = new Error(`the click opened a tab with no address to follow (${url}); this cannot be replayed`);
+    err.code = 'TAB_UNSUPPORTED';
+    throw err;
+  }
+  try {
+    await gotoAllowed(page, url, {
+      security: ctx.opts.security, fromUrl: page.url(), waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
+    });
+  } catch (err) {
+    throw explainNavigation(err, step, 'open-new-tab', url);
+  }
+}
+
+async function expectDownload(step, promise) {
+  if (await promise) return;
+  const err = new Error(
+    `${step.action.name}: the recording downloaded a file here, but no download started within `
+    + `${step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS}ms - raise this step's "timeoutMs", or remove "download"`
+  );
+  err.code = 'WAIT_TIMEOUT';
+  throw err;
+}
+
 async function runAction(step, ctx) {
   const action = step.action || {};
 
@@ -408,6 +472,17 @@ async function runAction(step, ctx) {
       }
       ctx.stats.actions += 1;
       await politeThenQuiet(ctx, ctx.page, mark, 'navigate');
+      return;
+    }
+    if (action.name === 'goBack') {
+      const mark = await waits.markActivity(ctx.activity, ctx.page);
+      try {
+        await ctx.page.goBack({ waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
+      } catch (err) {
+        throw explainNavigation(err, step, 'go-back', 'the previous page');
+      }
+      ctx.stats.actions += 1;
+      await politeThenQuiet(ctx, ctx.page, mark, 'goBack');
       return;
     }
     // openPage/closePage describe the recording session's own tab management. Real
@@ -462,7 +537,7 @@ async function runAction(step, ctx) {
   const optional = step.optional === true && !step.opensDetail && !step.returnsToList;
   let target;
   try {
-    target = await resolveTarget(ctx, step, scope, selectors, {
+    const targetOptions = {
       what: `${action.name} target`,
       ariaSnapshot: step.ariaSnapshot || action.ariaSnapshot,
       // Acting on an ambiguous locator would silently hit the wrong element.
@@ -470,7 +545,18 @@ async function runAction(step, ctx) {
       requireVisible: true,
       // An optional target gets a short wait unless the step states its own.
       waitMs: optional ? step.timeoutMs ?? Math.min(ctx.opts.resolveWaitMs, OPTIONAL_WAIT_MS) : undefined,
-    });
+    };
+    if (action.name === 'click' && !optional) {
+      targetOptions.assistAfterMs = OPTIONAL_WAIT_MS;
+      targetOptions.assist = async () => {
+        const shown = await revealByHover(scope, selectors);
+        if (shown) {
+          note(ctx, 'warnings', { type: 'revealed-by-hover', message: 'the click target was hidden until its menu was hovered' });
+        }
+        return shown;
+      };
+    }
+    target = await resolveTarget(ctx, step, scope, selectors, targetOptions);
   } catch (err) {
     if (!optional || actingPage.isClosed()) throw err;
     note(ctx, 'warnings', { type: 'optional-skipped', message: `optional step skipped: no visible ${action.name} target` });
@@ -530,12 +616,22 @@ async function runAction(step, ctx) {
   const turnWatched = advancing && await ctx.repeatExit.beforeAdvance(step);
 
   const mark = await waits.markActivity(ctx.activity, actingPage, isItemScoped ? ctx.item : null);
+  ctx.events.arm(step.dialogs, ctx.path);
+  // Both listen from before the action, or a quick one is missed.
+  const eventTimeout = Math.max(1, step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS);
+  const popup = step.opensTab
+    ? actingPage.waitForEvent('popup', { timeout: Math.max(1, step.timeoutMs ?? ctx.opts.resolveWaitMs) }).catch(() => null)
+    : null;
+  const download = step.download ? ctx.events.nextDownload(eventTimeout) : null;
   try {
     // Playwright reads timeout 0 as "no timeout", the opposite of what a step means by it.
     const actionOptions = step.timeoutMs === undefined ? {} : { timeout: Math.max(1, step.timeoutMs) };
     const { env, security, secrets: registry } = ctx.opts;
     await applyAction(locator, action, { env, security, registry }, actionOptions);
   } catch (err) {
+    if (/Input of type "file" cannot be filled/.test(err.message)) {
+      err.message = 'this step chose a file to upload, which cannot be replayed - remove the step from flow.json';
+    }
     if (err.name === 'TimeoutError') {
       const waited = step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS;
       err.message = `${action.name} on ${JSON.stringify(selector)} timed out after ${waited}ms `
@@ -543,6 +639,8 @@ async function runAction(step, ctx) {
     }
     throw err;
   }
+  if (popup) await followNewTab(ctx, step, actingPage, popup);
+  if (download) await expectDownload(step, download);
   if (advancing) ctx.repeatExit.clicked = true;
   if (ctx.acted) ctx.acted.value = true;
   ctx.stats.actions += 1;
@@ -1402,6 +1500,7 @@ async function runStep(step, ctx) {
 
 async function runSteps(steps, ctx) {
   for (let i = 0; i < (steps || []).length; i += 1) {
+    if (ctx.opts.cancelled) throw Object.assign(new Error('the run was stopped'), { fatal: true });
     const step = steps[i];
     const stepCtx = { ...ctx, path: `${ctx.path}${i}:` };
     const { waitFor } = step;
@@ -1427,6 +1526,62 @@ async function runSteps(steps, ctx) {
 }
 
 // --- entry point --------------------------------------------------------------
+
+const CLOSE_GRACE_MS = 10000;
+
+// A scheduled run that hangs (a page whose script never yields, a download that never ends)
+// would hold its locks for good and block every run after it.
+async function withinRunLimit(ctx, work) {
+  const { maxRunMs } = ctx.opts;
+  if (!maxRunMs) return work;
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`the run took longer than ${maxRunMs}ms and was stopped - raise timeouts.runMs (0 for no limit)`);
+      err.fatal = true;
+      logError(err.message, { event: EVENT.STEP_FAILED, path: '' });
+      // From here the steps still running may not report anything or start anything.
+      ctx.opts.cancelled = true;
+      ctx.stats.timedOut = true;
+      reject(err);
+    }, Math.min(maxRunMs, 2 ** 31 - 1));
+  });
+  // What the abandoned steps throw once the page is gone is of no interest.
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+    if (ctx.opts.cancelled) await Promise.race([ctx.page.close().catch(() => {}), sleep(CLOSE_GRACE_MS)]);
+  }
+}
+
+// Waits for the downloads of the run and reports them. One that failed fails the run.
+async function collectDownloads(ctx, events) {
+  try {
+    if (!ctx.opts.cancelled) {
+      // A download that never ends is bounded by what is left of the run.
+      const { maxRunMs, startedAt } = ctx.opts;
+      const left = maxRunMs ? Math.max(CLOSE_GRACE_MS, startedAt + maxRunMs - Date.now()) : null;
+      let timer;
+      const outcome = await Promise.race([
+        events.finish(),
+        ...(left ? [new Promise((resolve) => { timer = setTimeout(resolve, Math.min(left, 2 ** 31 - 1), null); })] : []),
+      ]);
+      clearTimeout(timer);
+      const { downloads, failures } = outcome
+        ?? { downloads: [], failures: [{ name: 'unfinished', message: 'still downloading when the run time limit (timeouts.runMs) was reached' }] };
+      ctx.stats.downloads.push(...downloads);
+      for (const { name, message } of failures) {
+        ctx.stats.errors.push({
+          path: '', type: 'download-failed', message: ctx.opts.secrets.redactString(`download "${name}" failed: ${message}`),
+        });
+      }
+    }
+  } finally {
+    events.dispose();
+  }
+}
 
 // `options.page` lets a caller (tests, and record.js's self-verify pass) drive an
 // existing page instead of having a browser launched and torn down here.
@@ -1479,6 +1634,11 @@ async function runFlow(flow, options = {}) {
     // For `call` steps (handlers.js). Only ever from the caller, never from the flow.
     handlers,
     handlersAllowPage: options.handlersAllowPage === true,
+    // Where files the pages hand over are saved; absent means they are not kept.
+    downloadsDir: options.downloadsDir ?? null,
+    // The longest the whole run may take; 0 for no limit.
+    maxRunMs: options.maxRunMs ?? MAX_RUN_MS,
+    startedAt: Date.now(),
     maxHandlerCalls: resolveMaxCalls(options.maxHandlerCalls),
   };
   // Errors a handler leaves behind, which would otherwise end the process.
@@ -1519,6 +1679,7 @@ async function runFlow(flow, options = {}) {
   // brought its own page says so itself.
   const savedProfile = options.savedProfile ?? !!session?.profileDir;
   let threw = false;
+  let events = null;
 
   // A saved profile may bring back a page that still shows a secret typed by an earlier
   // run, so such a run treats the flow's secrets as used from the start.
@@ -1532,12 +1693,16 @@ async function runFlow(flow, options = {}) {
 
   try {
     activity.watch(page);
+    events = watchPageEvents(page, {
+      downloadsDir: opts.downloadsDir,
+      onWarning: (warning) => note({ stats, opts, path: warning.path ?? '' }, 'warnings', warning),
+    });
     if (flow.startUrl) {
       await gotoAllowed(page, flow.startUrl, { security: opts.security, startUrl: true, waitUntil: 'domcontentloaded' });
     }
-    const ctx = { page, item: null, stats, opts, activity, path: '' };
+    const ctx = { page, item: null, stats, opts, activity, events, path: '' };
     try {
-      await runSteps(flow.steps, ctx);
+      await withinRunLimit(ctx, runSteps(flow.steps, ctx));
       // One that arrived after its handler had returned.
       await opts.strayTrap.check();
     } catch (err) {
@@ -1571,6 +1736,7 @@ async function runFlow(flow, options = {}) {
     if (refused || !err.fatal) throw err;
     stats.aborted ??= err.message;
   } finally {
+    if (events) await collectDownloads({ stats, opts, path: '' }, events);
     if (savedProfile && (threw || stats.aborted || stats.errors.length)) logWarn(SAVED_PROFILE_HINT);
     warnAboutRedaction(stats, opts.secrets);
     // Whatever never crossed a page boundary or hit the byte threshold still needs to
@@ -1605,7 +1771,8 @@ async function runFlow(flow, options = {}) {
     delete stats._handlerCalls;
     opts.strayTrap.close();
     activity.dispose();
-    if (session) await session.close();
+    // A frozen page can hang its own browser's shutdown.
+    if (session) await (opts.cancelled ? Promise.race([session.close(), sleep(CLOSE_GRACE_MS)]) : session.close());
   }
 
   return stats;

@@ -140,6 +140,8 @@ async function verifyFlow(flow, options = {}) {
     minDelayMs: options.minDelayMs,
     maxDelayMs: options.maxDelayMs,
     resolveWaitMs: options.resolveWaitMs,
+    maxRunMs: options.maxRunMs,
+    downloadsDir: options.downloadsDir,
     chromiumArgs: options.chromiumArgs,
     // Which browser to launch and which saved profile to open - see browser.js.
     siteId: options.siteId,

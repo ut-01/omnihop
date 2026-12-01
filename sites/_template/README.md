@@ -329,6 +329,22 @@ before a run starts. So are a `timeoutMs` of `0`, a negative or non-numeric dura
 `timeoutMs` on a `repeat` (use `settle.timeoutMs`) or on an `if` (use
 `condition.timeoutMs`).
 
+### Dialogs, downloads and new tabs
+
+The recorder writes these on the `action` step that caused them; they can be edited by hand.
+
+```jsonc
+{ "dialogs": [{ "accept": true },                  // answers for confirm()/prompt(), in order
+              { "accept": true, "text": "Ada" }],
+  "download": true,                                // fail the step if no download starts
+  "opensTab": true }                               // the click opens a new tab: open its address here
+```
+
+A `{ "kind": "action", "action": { "name": "goBack" } }` step goes back one page; the
+recorder writes it when you return to an earlier tab. A confirm or prompt with no entry in
+`dialogs` is cancelled and reported as a `dialog-dismissed` warning. A click on a hidden
+menu item is preceded by hovering what encloses it (`revealed-by-hover` warning).
+
 ### What replay waits for by itself
 
 - **After an action**, until the requests it started have finished and the content has

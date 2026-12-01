@@ -71,6 +71,10 @@ async function resolve(scope, selectors, options = {}) {
     waitMs = 0,
     requireVisible = false,
     forRead = false,
+    // Called once if nothing is usable after `assistAfterMs` (or by the deadline), to let
+    // the caller bring the target into view; the candidates are then looked at again.
+    assist,
+    assistAfterMs = 0,
   } = options;
 
   const list = Array.isArray(selectors) ? selectors : [selectors];
@@ -82,7 +86,9 @@ async function resolve(scope, selectors, options = {}) {
   // failed ~100ms after the shells appeared. So poll every candidate against a single
   // shared deadline: the first pass is the fast path (no added latency when the page is
   // already settled), and later passes give a still-rendering page time to catch up.
-  const deadline = Date.now() + Math.max(0, waitMs);
+  const started = Date.now();
+  let deadline = started + Math.max(0, waitMs);
+  let assisted = !assist;
   let attempts = [];
   let matched = [];
 
@@ -159,6 +165,13 @@ async function resolve(scope, selectors, options = {}) {
 
     // Several matches: read them now rather than wait for the page to disambiguate.
     if (ambiguous.length) return read(ambiguous[0]);
+
+    if (!assisted && Date.now() >= Math.min(deadline, started + assistAfterMs)) {
+      assisted = true;
+      // One more look even when the wait has run out.
+      if (await assist()) deadline = Math.max(deadline, Date.now() + 500);
+      continue;
+    }
 
     if (Date.now() >= deadline) {
       const last = positional.find((p) => p.count === 1) ?? positional[0];

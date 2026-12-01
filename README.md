@@ -102,6 +102,24 @@ its cells. In that case, or when a pick looks doubtful, a small panel opens. Use
 **Use** (or Enter). Escape closes the panel so you can click again. Shift-click opens the
 panel for any element.
 
+### Dialogs, downloads, new tabs and menus
+
+These need nothing from you; record as you normally would.
+
+- **Confirm and prompt boxes:** answer them yourself while recording. Replay gives the same
+  answer, including in the check that runs right after recording, so a delete you confirmed
+  happens again. A box that was not answered during recording is cancelled, with a warning.
+- **Downloads:** files downloaded by a replay are saved in `sites/<id>/downloads/`. Like the
+  data, they replace the previous ones only when the run passes; otherwise they go to
+  `downloads/rejected.<time>/` (`downloads/verify/` for `verify`). A step that downloaded a
+  file when recorded fails if nothing downloads. `record` does not keep its test download.
+- **Links that open a new tab:** replay opens the address in the same tab. Going back to the
+  first tab replays as the browser's Back.
+- **Menus that open on hover:** hovering is not recorded, so replay hovers the menu itself
+  when the item it has to click is hidden.
+
+Choosing a file to upload cannot be replayed. The recorder says so as soon as you do it.
+
 ### Cancelling
 
 While the toolbar is waiting for you to click an element, press **Escape** to cancel
@@ -151,7 +169,7 @@ Common options:
 | Option | Meaning |
 |---|---|
 | `--headless[=true\|false]` | Hide the browser. Default is off for `record` and `verify`, on for `play` unless the site needs a visible browser |
-| `--requires-headed[=true\|false]` | `record` and `verify`: say whether the site needs a visible browser instead of testing for it |
+| `--requires-headed[=true\|false]` | `record` and `verify`: say whether the site needs a visible browser instead of testing for it. The choice is remembered |
 | `--times <n>` | Override how many times every **Repeat pages** block runs. Values above `repeat.maxTimes` (50) are rejected |
 | `--out <path>` | `play` and `verify`: where to write data. A `.json` ending gives JSON, otherwise CSV |
 | `--sites-dir <path>` | Where recordings are kept (default `./sites`) |
@@ -476,6 +494,7 @@ file.
 | `timeouts.resolveWaitMs` | `8000` | How long to wait for an element to be found |
 | `timeouts.settleMs` | `10000` | How long to wait for a list to change or stop changing |
 | `timeouts.quietMs` | `500` | How long a page that is loading data must stay quiet to count as settled (changes without loading need less) |
+| `timeouts.runMs` | `3600000` | The longest one replay may take before it is stopped (exit `13`, nothing published); `0` for no limit |
 | `timeouts.probeMs` | `10000` | Time limit for the test of whether a site needs a visible browser |
 | `delays.minMs`, `delays.maxMs` | `500`, `1500` | Range of the random pause between page loads |
 | `repeat.defaultTimes` | `5` | Repeat count for blocks that do not set `times` |
@@ -540,7 +559,11 @@ the first time they are used.
 
 ## Not supported yet
 
-- **Extra tabs opened by the website** during recording are not replayed.
+- **File uploads** cannot be replayed.
+- **New tabs** are followed by opening their address in place, so a tab that only works when
+  opened by the page itself (a form sent into a new tab, a pop-up written by script) does not
+  replay. Tabs you open yourself, and new tabs opened by a click inside "For each item" other
+  than the item's own page, are not supported.
 - **Pop-up dialogs that block the page** (an HTML `<dialog>` opened as modal) also block the
   omnihop toolbar. Close the dialog to use the toolbar again; you cannot pick elements
   inside an open modal dialog.

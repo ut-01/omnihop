@@ -70,6 +70,8 @@ function onlyConditionalLists(steps) {
 // Counts how many elements each watched selector matches on the page in its current
 // state, plus the run's own loop counters. That is the whole structural snapshot.
 async function captureFingerprint(page, flow, stats = {}) {
+  // The page of a run stopped at its time limit is closed, and may never answer.
+  if (stats.timedOut) return null;
   const selectorCounts = {};
   const watched = driftSelectorsFor(flow);
   const conditionalSelectors = watched.filter((w) => w.conditional).map((w) => w.name);

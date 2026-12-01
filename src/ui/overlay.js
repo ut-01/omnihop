@@ -1914,6 +1914,11 @@ function installOverlay(config, html, css) {
   };
 
   window.__playright = {
+    // Something Node noticed that the person should know while still recording.
+    notify(message) {
+      say(message, null);
+    },
+
     // Diagnostic: what WOULD the picker choose for this container/target pair? Any page
     // snapshot saved under sites/<id>/failures/ can be replayed through a changed picker
     // offline with this, instead of re-recording against the live site to find out.

@@ -213,6 +213,8 @@ function buildActionStep(action) {
     scope: 'page',
     selectors: actionSelectors(action),
     action: cleanAction(action),
+    ...(action.__dialogs && { dialogs: action.__dialogs }),
+    ...(action.__download && { download: true }),
   };
 }
 
@@ -240,11 +242,17 @@ function cleanAction(action) {
 // The click that leads off the detail page is tagged `opensDetail`, and the step that
 // navigates back to the list is tagged `returnsToList` - in new-tab mode there is nothing
 // to go back from, so that step becomes "close the tab" instead of a click.
+// Drops what only markDetailSteps reads.
+function forgetOrigin(step) {
+  delete step.__url;
+  delete step.__tab;
+}
+
 function markDetailSteps(block, listUrl, urlAfterBlock, warnings) {
   const body = block.body;
   const firstDetail = body.findIndex((s) => s.__url && listUrl && s.__url !== listUrl);
   if (firstDetail <= 0) {
-    for (const step of body) delete step.__url;
+    for (const step of body) forgetOrigin(step);
     return;
   }
 
@@ -259,16 +267,19 @@ function markDetailSteps(block, listUrl, urlAfterBlock, warnings) {
     lastDetail = i;
   }
 
-  // If the recording came back to the list, the last detail step is what did it.
-  if (urlAfterBlock === listUrl) body[lastDetail].returnsToList = true;
-  else {
+  // If the recording came back to the list, the last detail step is what did it - unless
+  // the item had its own tab, which was closed or left rather than clicked away from: that
+  // step is real work, and replay closes the tab after each item anyway.
+  if (urlAfterBlock === listUrl) {
+    if (body[lastDetail].__tab === opener.__tab) body[lastDetail].returnsToList = true;
+  } else {
     warnings.push({
       type: 'foreach-does-not-return',
       message: 'the steps for one item open another page and never come back to the list; replay will open each item\'s page in its own tab',
     });
   }
 
-  for (const step of body) delete step.__url;
+  for (const step of body) forgetOrigin(step);
 }
 
 function finalizeForeach(block, warnings) {
@@ -357,6 +368,12 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const top = () => stack[stack.length - 1];
   let detectedStartUrl = startUrl || null;
   let sawNavigation = false;
+  // Replay stays on one page: a click that led to a new tab opens that address in place,
+  // and going back to the earlier tab becomes going back a page.
+  let currentTab = null;
+  const earlierTabs = [];
+  const seenTabs = new Set();
+  const lastGesture = new Map();
 
   for (const entry of actionLog) {
     const action = entry.action;
@@ -519,6 +536,29 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
 
     if (SESSION_ACTIONS.has(action.name)) continue;
 
+    // Inside "For each item" an item's own tab is handled by `opensDetail` instead.
+    const inForeach = stack.some((block) => block.kind === 'foreach');
+    if (entry.tab !== undefined && entry.tab !== currentTab) {
+      const returningTo = earlierTabs.findIndex((tab) => tab === entry.tab);
+      if (currentTab === null || inForeach || (seenTabs.has(entry.tab) && returningTo < 0)) {
+        // Nothing to translate.
+      } else if (returningTo >= 0) {
+        for (const _ of earlierTabs.splice(returningTo)) {
+          top().body.push({ kind: 'action', scope: 'page', selectors: [], action: { name: 'goBack' } });
+        }
+      } else if (action.name !== 'navigate' && lastGesture.has(currentTab)) {
+        lastGesture.get(currentTab).opensTab = true;
+        earlierTabs.push(currentTab);
+      } else {
+        warnings.push({
+          type: 'tab-unsupported',
+          message: 'steps were recorded in a tab that no click opened; replay will run them on the first page',
+        });
+      }
+      currentTab = entry.tab;
+      seenTabs.add(entry.tab);
+    }
+
     if (action.name === 'navigate') {
       // The first one is the recorder reaching the start page, under the URL a redirect
       // ended on. A `startUrl` that was given wins: replay goes there and is redirected,
@@ -552,8 +592,9 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
     // and hand-edited; a ~1KB aria dump per step buries the two lines that matter (and
     // it also contains our own overlay buttons). The full snapshots are preserved in
     // last-recording.actions.json for forensics.
-    if (open.kind === 'foreach') step.__url = entry.url; // consumed by markDetailSteps
+    if (open.kind === 'foreach') Object.assign(step, { __url: entry.url, __tab: entry.tab }); // for markDetailSteps
     open.body.push(step);
+    if (action.name === 'click' || action.name === 'press') lastGesture.set(entry.tab, step);
   }
 
   // Where a "Wait" pressed at this point would go - record.js asks mid-recording, so the

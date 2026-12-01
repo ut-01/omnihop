@@ -11,7 +11,7 @@ const { emitFlow, refreshFlowView } = require('./emit');
 const { reportSavedProfileSteps } = require('./saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./post-run');
 const drift = require('./drift');
-const { probeRequiresHeaded } = require('./headless-probe');
+const { settleHeadedness } = require('./headless-probe');
 const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = require('./log');
 const { runsDir } = require('./run-record');
 const { EXIT_CODE } = require('./constants');
@@ -100,7 +100,7 @@ Options:
                                  needing headed mode.
   --requires-headed[=true|false] record/verify only. Skip the automatic "does this site
                                  block a plain HTTP request" probe and set flow.json's
-                                 requiresHeaded directly.
+                                 requiresHeaded directly. The choice is remembered.
   --clear-tracking               record only. Wipe cookies/storage from the profile dir
                                  before and after recording, so the session starts and
                                  ends logged-out. Off by default - record, verify and
@@ -227,6 +227,7 @@ function runFlowOptionsFrom(config) {
     resolveWaitMs: config.timeouts.resolveWaitMs,
     settleTimeoutMs: config.timeouts.settleMs,
     quietMs: config.timeouts.quietMs,
+    maxRunMs: config.timeouts.runMs,
     minDelayMs: config.delays.minMs,
     maxDelayMs: config.delays.maxMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
@@ -252,19 +253,13 @@ function sitePaths(siteId, sitesDir) {
   };
 }
 
-// Sets flow.requiresHeaded, either from an explicit --requires-headed override or from the
-// "curl equivalent" probe (see headless-probe.js). Shared by record and verify - both
-// re-check on every run rather than diagnosing once and trusting it forever, since a site's
-// bot-protection posture can change over time just as its selectors can.
+// Shared by record and verify: both re-check on every run, since a site's bot protection can
+// change just as its selectors can, unless the user has said which it is (headless-probe.js).
 async function resolveRequiresHeaded(flow, args, config, security) {
-  if (args.requiresHeaded !== undefined) {
-    flow.requiresHeaded = args.requiresHeaded;
-    logInfo(`requiresHeaded set explicitly via --requires-headed=${args.requiresHeaded}`, { event: EVENT.REQUIRES_HEADED_RESOLVED });
-    return;
-  }
-  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs, security });
-  flow.requiresHeaded = probe.requiresHeaded;
-  logInfo(`headless capability: ${probe.reason} -> requiresHeaded=${probe.requiresHeaded}`, { event: EVENT.REQUIRES_HEADED_RESOLVED });
+  const { requiresHeaded, reason } = await settleHeadedness(flow, args.requiresHeaded, {
+    timeoutMs: config?.timeouts?.probeMs, security,
+  });
+  logInfo(`headless capability: ${reason} -> requiresHeaded=${requiresHeaded}`, { event: EVENT.REQUIRES_HEADED_RESOLVED });
 }
 
 async function cmdRecord(args) {
@@ -398,10 +393,11 @@ async function cmdVerify(args) {
     }));
     const { stats } = result;
 
-    const { outputPath: written, exitCode } = finishVerify({ siteId: args.id, siteDir, result, output, startedAt, runStart });
+    const { outputPath: written, exitCode, downloads } = finishVerify({ siteId: args.id, siteDir, result, output, startedAt, runStart });
     refreshFlowView(siteDir);
     // verifyFlow() prints its own report; a list that matched nothing never reached it.
     if (stats.emptyList) logError(`NOT VERIFIED: ${stats.emptyList}`);
+    reportDownloads(downloads);
     if (written) logInfo(`wrote ${stats.records.length} row(s) to ${path.relative(process.cwd(), written)}`, { event: EVENT.OUTPUT_WRITTEN, path: written });
     if (stats.emptyRecordsSkipped) logInfo(`skipped ${stats.emptyRecordsSkipped} fully-empty row(s) (rows with at least one field are kept)`);
 
@@ -442,6 +438,14 @@ async function cmdPlay(args) {
     browser: configWithCliArgs.browser,
     profile: configWithCliArgs.profile,
   };
+  // Chosen by the automatic check, not by anybody: worth saying when such a run fails.
+  const guessedHeadless = launch.headless && args.headless === undefined && !flow.requiresHeadedSetByUser;
+  const headlessHint = () => {
+    if (!guessedHeadless) return;
+    logWarn('this run used no visible window. If the site works in `verify` but not here, it may be blocking '
+      + `headless browsers: run \`omnihop verify --id ${args.id} --requires-headed\` to always use a window`);
+  };
+
   const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithCliArgs.display, async (page, { profileDir }) => {
     const runStats = await runFlow(flow, {
       page,
@@ -454,7 +458,11 @@ async function cmdPlay(args) {
     });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }));
+  })).catch((err) => {
+    // The start page not loading is the usual form a block takes.
+    if (/net::ERR_|Timeout .*exceeded|page\.goto/.test(err.message)) headlessHint();
+    throw err;
+  });
 
   logInfo(`done: ${stats.actions} action(s), ${stats.repeatIterations} repeat iteration(s), ${stats.foreachIterations} item(s)`, { event: EVENT.PLAY_COMPLETED });
   for (const f of stats.fallbacks) logWarn(`${f.path} ${f.message}`, { event: EVENT.STEP_FALLBACK, path: f.path });
@@ -475,7 +483,16 @@ async function cmdPlay(args) {
     runStart,
   });
   reportPlay(result, stats, fingerprint, args.id);
+  // A block more often shows as missing elements or empty data than as an error.
+  const looksBlocked = [EXIT_CODE.DRIFT_BROKEN, EXIT_CODE.SELECTOR_UNRESOLVED, EXIT_CODE.DATA_SUSPECT].includes(result.exitCode);
+  if (looksBlocked) headlessHint();
   process.exitCode = result.exitCode;
+}
+
+function reportDownloads(downloads) {
+  for (const file of downloads || []) {
+    logInfo(`saved download ${path.relative(process.cwd(), file)}`, { event: EVENT.OUTPUT_WRITTEN, path: file });
+  }
 }
 
 // What post-run.js decided, narrated for a person (or --log=json).
@@ -501,6 +518,7 @@ function reportPlay(result, stats, fingerprint, siteId) {
 
   // Why, then where the rows went.
   if (!result.ok) logError(`run failed (exit ${result.exitCode}): ${result.reasons.join('; ')}`);
+  reportDownloads(result.downloads);
   if (outputPath) logInfo(`wrote ${stats.records.length} row(s) to ${rel(outputPath)}`, { event: EVENT.OUTPUT_WRITTEN, path: outputPath });
   if (rejectedPath) logWarn(`${stats.records.length} row(s) written to ${rel(rejectedPath)}; the real output was left untouched`, { event: EVENT.OUTPUT_WRITTEN, path: rejectedPath });
   if (sidePath) logWarn(`${result.timesNote}: ${stats.records.length} row(s) written to ${rel(sidePath)}; the real output was left untouched`, { event: EVENT.OUTPUT_WRITTEN, path: sidePath });
@@ -1009,7 +1027,10 @@ function buildExampleConfigWithComments() {
     "probeMs": ${JSON.stringify(def.timeouts.probeMs)},
 
     // How long a page (after an action) or a list (before it is read) must hold still (ms).
-    "quietMs": ${JSON.stringify(def.timeouts.quietMs)}
+    "quietMs": ${JSON.stringify(def.timeouts.quietMs)},
+
+    // The longest one whole replay may take before it is stopped (ms); 0 for no limit.
+    "runMs": ${JSON.stringify(def.timeouts.runMs)}
   },
 
   "delays": {

@@ -45,6 +45,10 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
 
   for (const step of steps || []) {
     if (step.kind === 'action') {
+      if (step.action.name === 'goBack') {
+        lines.push(`${pad}await page.goBack();`);
+        continue;
+      }
       if (step.action.name === 'navigate') {
         lines.push(`${pad}await page.goto(${q(step.action.url)});`);
         continue;

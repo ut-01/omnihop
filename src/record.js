@@ -199,6 +199,23 @@ async function recordSite({
   }
 }
 
+// Runs in the page. confirm() and prompt() block until the person answers, so the answer
+// is what they return.
+function reportDialogAnswers() {
+  for (const kind of ['confirm', 'prompt']) {
+    const native = window[kind];
+    window[kind] = function answered(...args) {
+      const result = native.apply(this, args);
+      const accept = kind === 'confirm' ? result === true : result !== null;
+      window.__pwEvent?.({
+        type: 'dialog',
+        answer: { accept, ...(kind === 'prompt' && accept && { text: String(result) }) },
+      });
+      return result;
+    };
+  }
+}
+
 async function recordSession({ siteId, url, drive, security, context, paths, profileDir }) {
   const savedProfile = !!profileDir;
   const actionLog = [];
@@ -224,6 +241,12 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
       markerState.orientation = payload.orientation;
       return;
     }
+    // How the person answered a confirm() or prompt(): replay answers the same way.
+    if (payload.type === 'dialog') {
+      const action = lastSiteAction();
+      if (action) (action.__dialogs ||= []).push(payload.answer);
+      return;
+    }
     // A "For each item" block is open only once an item has actually been picked.
     if (payload.type === 'F' && payload.phase === 'scope') markerState.fOpen = true;
     if (payload.type === 'ui' && payload.kind === 'position') {
@@ -236,11 +259,40 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
   });
 
   await context.addInitScript({ content: buildOverlayScript({ markerPrefix: MARKER_PREFIX }) });
+  await context.addInitScript(reportDialogAnswers);
+
+  // The step a dialog or download belongs to: the last thing done on the site itself.
+  const lastSiteAction = () => {
+    for (let i = actionLog.length - 1; i >= 0; i -= 1) {
+      const { action } = actionLog[i];
+      if (!isOverlayAction(action, MARKER_PREFIX) && !['openPage', 'closePage', 'navigate'].includes(action.name)) return action;
+    }
+    return null;
+  };
+  // Told to the person while they can still do something about it, and again at the end.
+  const caveats = [];
+  const tell = (page, type, message) => {
+    caveats.push({ type, message });
+    logWarn(`${type}: ${message}`);
+    page.evaluate((text) => window.__playright?.notify(text), message).catch(() => {});
+  };
+  const tabs = new Map();
+  const tabOf = (page) => {
+    if (!tabs.has(page)) tabs.set(page, tabs.size);
+    return tabs.get(page);
+  };
 
   // The context already has a page, opened before we could listen for the 'page' event,
   // so that first page's close would otherwise go unnoticed and the context would never
   // emit Close.
   const trackPage = (page) => {
+    // Without a listener Playwright cancels every dialog before it can be read, let alone
+    // answered. This one does nothing, which leaves the dialog to the person.
+    page.on('dialog', () => {});
+    page.on('download', () => {
+      const action = lastSiteAction();
+      if (action) action.__download = true;
+    });
     page.on('close', () => {
       if (context.pages().length === 0) context.close().catch(() => {});
     });
@@ -266,10 +318,9 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
 
     if (isUpdate && actionLog.length) {
       const last = actionLog[actionLog.length - 1];
-      const { __fallbacks, __password } = last.action;
-      last.action = {
-        ...action, ...(__fallbacks && { __fallbacks }), ...(__password && { __password }),
-      };
+      // What this recorder added to the action survives Playwright's rewrite of it.
+      const added = Object.entries(last.action).filter(([key]) => key.startsWith('__'));
+      last.action = { ...action, ...Object.fromEntries(added) };
       last.code = code;
       return;
     }
@@ -281,7 +332,7 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
     let url = null;
     try { url = page.url(); } catch { /* page already gone */ }
 
-    const entry = { seq: actionLog.length, action, code, url };
+    const entry = { seq: actionLog.length, action, code, url, tab: tabOf(page) };
     actionLog.push(entry);
 
     if (isOverlayAction(action, MARKER_PREFIX)) {
@@ -292,6 +343,11 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
       if (marker?.kind === 'R') markerState.rOpen = marker.phase === 'start';
       if (marker?.kind === 'F' && marker.phase === 'close') markerState.fOpen = false;
       return; // no point enriching our own buttons
+    }
+
+    // A file chooser reaches the recorder as text typed into the file input.
+    if (action.name === 'setInputFiles' || (action.name === 'fill' && /^C:\\fakepath\\/.test(action.text ?? ''))) {
+      tell(page, 'upload-unsupported', 'Choosing a file to upload cannot be replayed. This flow will fail at that step.');
     }
 
     if (action.name === 'fill') {
@@ -349,6 +405,7 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
   await Promise.allSettled(pending);
 
   const { flow, warnings } = buildFlow({ siteId, startUrl: url, actionLog, overlayEvents });
+  warnings.push(...caveats);
   // Lets replay use the saved profile (see browser.js).
   if (savedProfile) flow.profileVersion = PROFILE_VERSION;
 
@@ -368,7 +425,8 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
 
   logInfo(`Recorded ${actionLog.length} raw action(s) -> ${countSteps(flow.steps)} replayable step(s).`, { event: EVENT.RECORDING_COMPLETED });
   logInfo(`Wrote ${path.relative(REPO_ROOT, paths.flow)}`);
-  for (const warning of warnings) logWarn(`${warning.type}: ${warning.message}`);
+  // The caveats were logged as they happened.
+  for (const warning of warnings.filter((w) => !caveats.includes(w))) logWarn(`${warning.type}: ${warning.message}`);
   if (!flow.steps.length) logError('Nothing replayable was recorded.');
 
   return { flow, warnings, paths, savedProfile, profileDir };

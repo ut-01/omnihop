@@ -310,6 +310,19 @@ don't "simplify" them away):
   Both fire from inside `runAssert`'s own try/catch, before a failing assert's error is
   thrown — deliberately not routed through `handleError`'s generic `step-failed` path.
 
+### Dialogs, downloads, tabs: `src/browser-events.js`
+
+- Playwright cancels dialogs and discards downloads when nothing listens. The recorder adds a
+  do-nothing `dialog` listener (so the person can answer) and learns the answer by wrapping
+  `confirm`/`prompt` in the page. Replay answers from the step's `dialogs`, and stands aside
+  when the page has another `dialog` listener.
+- Downloads are staged in `sites/<id>/downloads/.partial-*` and moved by `post-run.js` with
+  the same publish/reject rules as rows. Names come from the server: keep `safeFileName`.
+- A new tab is followed by loading its address in the current page (`opensTab`), so replay
+  has one page; `ir.js` turns a return to an earlier tab into a `goBack` step.
+- `maxRunMs` (`withinRunLimit`) sets `opts.cancelled`, after which abandoned steps may not
+  report or start anything, and `stats.timedOut`, which skips the drift comparison.
+
 ### Conditions and handlers: `src/condition.js`, `src/handlers.js`
 
 - `evaluateCondition` returns false only from an observation made on a quiet page; every
