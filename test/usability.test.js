@@ -20,13 +20,6 @@ const { createSecretRegistry } = require('../src/secrets');
 const { mergeAppendRecords } = require('../src/output');
 const { runFlow } = require('../src/interpret');
 
-// The browser runs here use Brave where it is installed (set through the temporary HOME's
-// user config), and Playwright's bundled Chromium elsewhere.
-const BRAVE = '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
-const browser = fs.existsSync(BRAVE) ? { executablePath: BRAVE } : {};
-fs.mkdirSync(path.join(os.homedir(), '.omnihop'), { recursive: true });
-fs.writeFileSync(path.join(os.homedir(), '.omnihop', 'config.json'), JSON.stringify({ browser }));
-
 async function captured(run) {
   const lines = [];
   const original = { log: console.log, warn: console.warn, error: console.error };
@@ -282,7 +275,7 @@ test('a run warns about redacted cells and short secrets', async () => {
     };
     const approve = [{ origin: site.base, anyField: true }];
     const { result, output } = await captured(() => runFlow(flow, {
-      ...FAST, headless: true, browser, env: { U: 'Alice-Smith', P: '7q' }, security: { env: { U: approve, P: approve } },
+      ...FAST, headless: true, env: { U: 'Alice-Smith', P: '7q' }, security: { env: { U: approve, P: approve } },
     }));
     assert.strictEqual(result.redactedCells, 2, output);
     assert.match(output, /2 cell\(s\)[^\n]*redacted/);
