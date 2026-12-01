@@ -192,6 +192,9 @@ const DEFAULTS = {
     strict: true,
     // Largest tolerated drop in row count against the last good run, 0..1.
     maxRowDropRatio: 0.5,
+    // Largest tolerated drop in repeat iterations (pages read) against the last good
+    // run, 0..1. 1 turns the check off.
+    maxIterationDropRatio: 0.25,
   },
 
   output: {
@@ -262,6 +265,7 @@ const TYPES = {
 
   'quality.strict': { type: 'boolean' },
   'quality.maxRowDropRatio': { type: 'number' },
+  'quality.maxIterationDropRatio': { type: 'number' },
 
   'output.path': { type: 'string' },
   'output.format': { type: 'string', values: ['auto', 'csv', 'json'] },
@@ -652,9 +656,11 @@ function validate(config) {
       + `(${config.repeat.maxTimes}). Raise repeat.maxTimes if that many iterations is really intended.`
     );
   }
-  const dropRatio = config.quality.maxRowDropRatio;
-  if (!(dropRatio >= 0 && dropRatio <= 1)) {
-    throw new Error(`config value "quality.maxRowDropRatio" must be between 0 and 1, got ${dropRatio}.`);
+  for (const key of ['maxRowDropRatio', 'maxIterationDropRatio']) {
+    const ratio = config.quality[key];
+    if (!(ratio >= 0 && ratio <= 1)) {
+      throw new Error(`config value "quality.${key}" must be between 0 and 1, got ${ratio}.`);
+    }
   }
   return config;
 }

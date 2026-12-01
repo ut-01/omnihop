@@ -210,10 +210,13 @@ test('item-scoped conditions nest in repeat/foreach; branch fields keep columns 
   assert.strictEqual(profile.fields.status.emptyRate, 0);
   assert.strictEqual(profile.fields.never.emptyRate, null);
   assert.deepStrictEqual(failures(evaluateQuality(profile, null)), []);
-  // A branch that was taken last time and not now (or the reverse) is not a jump.
+  // A branch taken now and not last time is not a jump. The reverse loses a column, unless
+  // the flow says its if may be false.
   const taken = { ...profile, fields: { ...profile.fields, never: { emptyRate: 0.9, type: 'text' } } };
   assert.deepStrictEqual(failures(evaluateQuality(taken, nextBaseline(profile, null))), []);
-  assert.deepStrictEqual(evaluateQuality(profile, nextBaseline(taken, null)).issues, []);
+  assert.deepStrictEqual(evaluateQuality(profile, nextBaseline(taken, null)).issues.map((i) => i.code), ['field-vanished']);
+  const allowed = buildProfile(stats.records, keys, { conditional: stats.conditionalFields, occasional: ['never'] });
+  assert.deepStrictEqual(evaluateQuality(allowed, nextBaseline(taken, null)).issues, []);
 });
 
 test('a branch field that ran and never resolved still fails the empty gate', async () => {

@@ -86,4 +86,40 @@ function rankItemCandidates({ recordedItemSelector, structural }) {
   return out;
 }
 
-module.exports = { stripNameFilter, nameFilterValue, isOverlayAction, parseMarker, rankItemCandidates, NAME_FILTER };
+const POSITION = /:(nth-child|nth-of-type|nth-last-child|nth-last-of-type|first-child|last-child|first-of-type|last-of-type)\b|>>\s*nth=/;
+// A CSS selector whose final part is only a tag name (`a`, `div.card > span`).
+const BARE_TAG_END = /(^|[\s>+~])(\*|[a-zA-Z][\w-]*)\s*$/;
+
+// True for a selector that says WHERE an element sits rather than what it is. Once the
+// element it was recorded for is gone, such a selector tends to match a different one, so
+// what it reads as a FALLBACK cannot be trusted. The empty selector (the whole item) is
+// one too: as a fallback it reads everything in place of one value.
+function isPositional(selector) {
+  if (typeof selector !== 'string') return false;
+  const trimmed = selector.trim();
+  if (trimmed === '' || POSITION.test(trimmed)) return true;
+  if (/^internal:role=\w+$/.test(trimmed)) return true;
+  if (/^(internal:|text=|xpath=|\/\/)/.test(trimmed)) return false;
+  return trimmed.split(',').some((part) => BARE_TAG_END.test(part));
+}
+
+// The order a recorded FIELD keeps its candidates in. `matches` says, for each selector,
+// how it did across all the items at record time: in how many it matched exactly one
+// element (`covered`), and whether any item holds several (`ambiguous`). Item-unique
+// selectors come first, named ones before positional ones. Positional ones are dropped
+// when a named, item-unique one covers at least half the items.
+function rankFieldCandidates(selectors, matches, items) {
+  if (!Array.isArray(matches) || !matches.length) return selectors;
+  const info = new Map(matches.map((m) => [m.selector, m]));
+  const rank = (s) => (info.get(s)?.ambiguous ? 2 : 0) + (isPositional(s) ? 1 : 0);
+  const ranked = [...selectors].sort((a, b) => rank(a) - rank(b));
+  const enough = Math.max(1, Math.floor((items || 0) / 2));
+  const named = ranked.some((s) => rank(s) === 0 && (info.get(s)?.covered ?? 0) >= enough);
+  // The empty selector is the field itself when the item was picked as the field.
+  return named ? ranked.filter((s) => s === '' || !isPositional(s)) : ranked;
+}
+
+module.exports = {
+  stripNameFilter, nameFilterValue, isOverlayAction, parseMarker, rankItemCandidates, isPositional, rankFieldCandidates,
+  NAME_FILTER,
+};

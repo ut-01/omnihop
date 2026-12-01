@@ -220,6 +220,24 @@ function relativeCandidates(el, root) {
   return out;
 }
 
+// How each field candidate does across all the items, for ir.js to rank them by: in how
+// many it matches exactly one element, and whether any item holds several.
+function fieldMatches(rels, items) {
+  return rels.map((selector) => {
+    let covered = 0;
+    let ambiguous = false;
+    for (const item of items) {
+      let n = 1;
+      if (selector !== '') {
+        try { n = item.querySelectorAll(selector).length; } catch { n = 0; }
+      }
+      if (n === 1) covered += 1;
+      if (n > 1) ambiguous = true;
+    }
+    return { selector, covered, ambiguous };
+  });
+}
+
 // --- level stepper (picker enhancement) -------------------------------------
 //
 // elementFromPoint() only ever returns the INNERMOST element under the cursor, so an

@@ -91,6 +91,7 @@ function configOverridesFrom(options = {}) {
     quality: {
       strict: options.qualityStrict,
       maxRowDropRatio: options.maxRowDropRatio,
+      maxIterationDropRatio: options.maxIterationDropRatio,
     },
     output: {
       path: options.outputPath ?? options.out,

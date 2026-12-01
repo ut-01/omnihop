@@ -32,7 +32,7 @@ const { createChunkedWriter } = require('./output');
 const { walkSteps, inlineBranches } = require('./steps');
 const { evaluateCondition, describeCondition } = require('./condition');
 const {
-  HandlerError, referencedHandlers, resolveHandlers, resolveMaxCalls, runHandler,
+  HandlerError, referencedHandlers, resolveHandlers, resolveMaxCalls, runHandler, createStrayTrap,
 } = require('./handlers');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
 const {
@@ -94,6 +94,11 @@ function newStats() {
     branches: [],
     // One entry per `call` step run.
     calls: [],
+    // Per field, how its rows were read when not simply by the primary selector - see
+    // tallyReads and quality.js#buildProfile.
+    fieldReads: Object.create(null),
+    // The repeats whose advance step sits inside an if and never ran.
+    advancesNeverRun: [],
     // Per field extracted inside an if branch: see quality.js#buildProfile.
     // No prototype: a field may be called "constructor".
     conditionalFields: Object.create(null),
@@ -595,6 +600,31 @@ function fieldWaited(waited, key, ctx, { found, spentMs }) {
   waited.set(key, record);
 }
 
+const allTexts = async (locator) => (await locator.allInnerTexts()).map((t) => t.trim());
+
+// True when it mattered which of several matching elements was read: they read
+// differently, or a fallback was preferred to an ambiguous primary and reads none of what
+// the primary matches.
+async function changesResult({ locator, count, passedOver }) {
+  if (count > 1) return new Set(await allTexts(locator)).size > 1;
+  if (!passedOver) return false;
+  return !(await allTexts(passedOver.locator)).includes((await locator.innerText()).trim());
+}
+
+// Adds one row to the per-field account of how fields were read.
+function tallyReads(fieldReads, reads) {
+  const add = (list, selector) => {
+    if (typeof selector === 'string' && !list.includes(selector)) list.push(selector);
+  };
+  for (const [key, read] of Object.entries(reads)) {
+    const tally = fieldReads[key] ||= { fallback: [], positional: [], ambiguous: [], unresolved: 0 };
+    if (read.unresolved) tally.unresolved += 1;
+    add(tally.fallback, read.fallback);
+    if (read.positional) add(tally.positional, read.fallback);
+    add(tally.ambiguous, read.ambiguous);
+  }
+}
+
 // A field pick has nothing sensible to fail INTO - "the page changed and this field
 // is gone" is routine on a listing (a card without a location, a job with no posted
 // date), not a reason to abort a run that is otherwise working. So this never throws:
@@ -620,17 +650,24 @@ async function runExtract(step, ctx) {
   try {
     const waitMs = fieldWait(missing.get(step), ctx, fullResolve);
     const started = Date.now();
-    const { locator, selector, candidateIndex } = await resolveTarget(ctx, step, ctx.item, selectors, {
+    const found = await resolveTarget(ctx, step, ctx.item, selectors, {
       what: `field "${step.key}"`,
       // locator.count() does not auto-wait (see candidates.js); poll against the same
       // shared deadline every other resolution in this file uses.
       waitMs,
+      forRead: true,
     });
-    // It was waited for and did turn up: later rows are worth waiting on again.
-    if (missing.has(step) && Date.now() - started > 100) fieldWaited(missing, step, ctx, { found: true });
-    // `.first()` deliberately, not `preferUnique` - a field is read, not acted on, so an
-    // ambiguous match (e.g. a wrapping label plus its child span both matching) is fine
-    // to just read the first of; failing the whole row over it would be the wrong trade.
+    const { locator, selector, candidateIndex } = found;
+    // A positional fallback is taken only once the real target did not show: later rows
+    // are not worth the full wait for it either.
+    if (found.positional) {
+      fieldWaited(missing, step, ctx, { found: false, spentMs: Date.now() - started });
+    } else if (missing.has(step) && Date.now() - started > 100) {
+      // It was waited for and did turn up: later rows are worth waiting on again.
+      fieldWaited(missing, step, ctx, { found: true });
+    }
+    // The first match is read. Several matches are fine when they all say the same (a
+    // wrapping label and its child span); changesResult reports it when they do not.
     let text = (await locator.first().innerText()).trim();
     if (text === '') {
       const blankStarted = Date.now();
@@ -641,6 +678,13 @@ async function runExtract(step, ctx) {
       }
     }
     if (ctx.record) ctx.record[step.key] = text;
+    if (ctx.reads) {
+      ctx.reads[step.key] = {
+        fallback: candidateIndex > 0 ? selector : null,
+        positional: !!found.positional,
+        ambiguous: await changesResult(found) ? selector : null,
+      };
+    }
     // Counted as a "step executed" the same as an action - a flow that ONLY extracts
     // fields (no click/fill) is a legitimate shape, and `actions === 0` is what both
     // verify.js and cli.js's `play` treat as "nothing happened, fail the run"; without
@@ -655,6 +699,7 @@ async function runExtract(step, ctx) {
       fieldWaited(missing, step, ctx, { found: false, spentMs: record ? Math.min(LATER_FIELD_WAIT_MS, record.budget) : 0 });
     }
     if (ctx.record) ctx.record[step.key] = null;
+    if (ctx.reads) ctx.reads[step.key] = { unresolved: true };
     note(ctx, 'warnings', {
       type: 'extract-unresolved',
       message: `field "${step.key}" could not be resolved; writing null (${err.message.split('\n')[0]})`,
@@ -879,6 +924,7 @@ async function runCall(step, ctx) {
     scope: scopeName === 'item' ? ctx.item : page,
     secrets,
     allowPage: handlersAllowPage,
+    trap: ctx.opts.strayTrap,
   });
   Object.assign(entry, { status: 'ok', durationMs, ...(output !== undefined && { output }) });
   ctx.stats.actions += 1;
@@ -957,10 +1003,12 @@ async function runRepeat(step, ctx) {
     const iterCtx = { ...ctx, path: `${ctx.path}repeat[${i}]/`, repeatExit, foreachProgress, noNewItems, lists, volatile, known };
     const before = settleSelector ? await safeText(ctx.page, settleSelector) : null;
 
+    let failed = false;
     try {
       await runSteps(step.body, iterCtx);
     } catch (err) {
       if (isFatal(err)) throw err;
+      failed = true;
       recordStepError(iterCtx, err);
       await handleError(iterCtx, err, `repeat-${i}`);
     }
@@ -972,8 +1020,16 @@ async function runRepeat(step, ctx) {
     // pages add up to ~1MB".
     maybeFlushChunk(ctx.stats, ctx.opts, { force: true });
 
-    if (guarded && repeatExit && !repeatExit.done && !repeatExit.clicked
-      && (await candidates.isGoneOrDisabled(ctx.page, step.untilGone)).gone) {
+    if (repeatExit?.clicked) ctx.stats._advances.set(step, true);
+    else if (guarded && !ctx.stats._advances.has(step)) ctx.stats._advances.set(step, false);
+
+    // An if decided not to advance. That ends the loop normally only when the control is
+    // finished; with it still enabled the condition is wrong, or pages are being missed.
+    if (guarded && !failed && !repeatExit.done && !repeatExit.clicked) {
+      if (!(await candidates.isGoneOrDisabled(ctx.page, step.untilGone)).gone) {
+        await handleSkippedAdvance(step, iterCtx, `repeat-${i}`);
+        break;
+      }
       repeatExit.done = true;
     }
 
@@ -1051,12 +1107,26 @@ async function handleStalledPage(step, ctx, { timeoutMs, label }) {
     });
     return false;
   }
-  const err = new Error(`page did not turn: ${waited} although ${control} - ${setting}, `
-    + 'or set "allowNoopAdvance": true on this repeat if the last page\'s control does nothing');
+  await failPageTurn(ctx, `page did not turn: ${waited} although ${control} - ${setting}, `
+    + 'or set "allowNoopAdvance": true on this repeat if the last page\'s control does nothing', label);
+  return false;
+}
+
+async function failPageTurn(ctx, message, label) {
+  const err = new Error(message);
   err.code = 'page-turn-failed';
   recordStepError(ctx, err);
   await handleError(ctx, err, label);
-  return false;
+}
+
+async function handleSkippedAdvance(step, ctx, label) {
+  const skipped = `the advance step's if did not run it although ${JSON.stringify(step.untilGone)} is still enabled`;
+  if (step.allowNoopAdvance) {
+    note(ctx, 'warnings', { type: 'advance-no-op', message: `${skipped}; stopping here as allowNoopAdvance is set` });
+    return;
+  }
+  await failPageTurn(ctx, `page did not turn: ${skipped} - fix the if's condition, or set `
+    + '"allowNoopAdvance": true on this repeat if the last page keeps the control', label);
 }
 
 // The `times` limit ended the loop. If the final advance led to new rows, or (with no
@@ -1226,6 +1296,7 @@ async function runForeach(step, ctx) {
     // through (see the comment above `fieldKeys`). `null` foreach (no extract steps
     // anywhere in the body) - nothing accumulates and nothing is pushed below.
     iterCtx.record = hasFields ? Object.fromEntries(fieldKeys.map((k) => [k, null])) : null;
+    iterCtx.reads = hasFields ? {} : null;
 
     try {
       await runSteps(step.body, iterCtx);
@@ -1248,6 +1319,8 @@ async function runForeach(step, ctx) {
       // swept aside.
       if (iterCtx.record) {
         const empty = isEmptyRecord(iterCtx.record);
+        // Dropped rows too: a field found nowhere on a row is part of how it was read.
+        tallyReads(ctx.stats.fieldReads, iterCtx.reads);
         for (const key of branchKeys) {
           const tally = ctx.stats.conditionalFields[key] ||= { ran: 0, skipped: 0, skippedRows: 0 };
           const ran = iterCtx.applied.has(key);
@@ -1408,6 +1481,8 @@ async function runFlow(flow, options = {}) {
     handlersAllowPage: options.handlersAllowPage === true,
     maxHandlerCalls: resolveMaxCalls(options.maxHandlerCalls),
   };
+  // Errors a handler leaves behind, which would otherwise end the process.
+  opts.strayTrap = createStrayTrap(opts.secrets);
 
   const stats = newStats();
   stats.consecutiveErrors = 0;
@@ -1415,6 +1490,7 @@ async function runFlow(flow, options = {}) {
   stats._noisySteps = new Set();
   stats._noted = new Set();
   stats._branches = new Map();
+  stats._advances = new Map();
   stats._handlerCalls = 0;
   const activity = waits.createActivityTracker();
   stats._pending = [];
@@ -1462,6 +1538,8 @@ async function runFlow(flow, options = {}) {
     const ctx = { page, item: null, stats, opts, activity, path: '' };
     try {
       await runSteps(flow.steps, ctx);
+      // One that arrived after its handler had returned.
+      await opts.strayTrap.check();
     } catch (err) {
       // A step outside any loop failed. Nothing after it can be trusted, so the run
       // stops, but it is reported like any other step failure. Two things still reject:
@@ -1508,16 +1586,24 @@ async function runFlow(flow, options = {}) {
     walkSteps(flow.steps, (step, { where }) => {
       if (step.kind !== 'if') return;
       const counts = stats._branches.get(step) || { then: 0, else: 0 };
+      const holdsList = (side) => inlineBranches(step[side]).some((s) => s.kind === 'foreach' || s.kind === 'repeat');
       stats.branches.push({
         path: where,
         condition: opts.secrets.redactString(describeCondition(step.condition)),
         ...counts,
         steps: { then: step.then?.length ?? 0, else: step.else?.length ?? 0 },
+        holdsList: { then: holdsList('then'), else: holdsList('else') },
+        ...(step.expect && { expect: step.expect }),
       });
     });
+    walkSteps(flow.steps, (step, { where }) => {
+      if (stats._advances.get(step) === false) stats.advancesNeverRun.push({ path: where, selector: step.untilGone });
+    });
+    delete stats._advances;
     delete stats._branches;
     delete stats._noted;
     delete stats._handlerCalls;
+    opts.strayTrap.close();
     activity.dispose();
     if (session) await session.close();
   }

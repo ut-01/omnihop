@@ -15,6 +15,7 @@
 // used by item-scoped actions whose target IS the repeating item (the common case
 // where the thing you click to open a job is the card/link the loop iterates).
 const { sleep } = require('./log');
+const { isPositional } = require('./generalize');
 
 class SelectorResolutionError extends Error {
   constructor(what, attempts, ariaSnapshot) {
@@ -55,6 +56,11 @@ function scopedLocator(scope, selector) {
 //
 // `requireUnique` is for foreach PARENTS: several matching containers is an ambiguity
 // worth reporting, but taking the first still does something sensible.
+//
+// `forRead` is for extracted FIELDS, where a wrong element becomes wrong data: a unique
+// match wins over an ambiguous one, and a positional fallback (see isPositional) is only
+// taken once the deadline has passed with nothing else to read. The result then also says
+// `positional`, and `passedOver` (the ambiguous primary a fallback was preferred to).
 async function resolve(scope, selectors, options = {}) {
   const {
     what = 'element',
@@ -64,6 +70,7 @@ async function resolve(scope, selectors, options = {}) {
     preferUnique = false,
     waitMs = 0,
     requireVisible = false,
+    forRead = false,
   } = options;
 
   const list = Array.isArray(selectors) ? selectors : [selectors];
@@ -79,9 +86,18 @@ async function resolve(scope, selectors, options = {}) {
   let attempts = [];
   let matched = [];
 
+  const read = ({ locator, selector, index, count }, extra) => {
+    if (index > 0) {
+      onFallback?.({ what, selector, candidateIndex: index, reason: `primary candidate ${JSON.stringify(list[0])} does not match exactly one element` });
+    }
+    return { locator, selector, candidateIndex: index, count, ...extra };
+  };
+
   for (;;) {
     attempts = [];
     matched = [];
+    const ambiguous = [];
+    const positional = [];
 
     for (let i = 0; i < list.length; i += 1) {
       const selector = list[i];
@@ -114,6 +130,14 @@ async function resolve(scope, selectors, options = {}) {
 
       matched.push({ selector, locator, count, index: i });
 
+      if (forRead) {
+        const found = { selector, locator, count, index: i };
+        if (i > 0 && isPositional(selector)) positional.push(found);
+        else if (count > 1) ambiguous.push(found);
+        else return read(found, { passedOver: ambiguous.find((a) => a.index === 0) });
+        continue;
+      }
+
       if (count === 1) {
         if (i > 0) onFallback?.({ what, selector, candidateIndex: i, reason: `primary candidate ${JSON.stringify(list[0])} no longer matches` });
         return { locator, selector, candidateIndex: i, count };
@@ -133,7 +157,14 @@ async function resolve(scope, selectors, options = {}) {
       return { locator, selector, candidateIndex: i, count };
     }
 
-    if (Date.now() >= deadline) break;
+    // Several matches: read them now rather than wait for the page to disambiguate.
+    if (ambiguous.length) return read(ambiguous[0]);
+
+    if (Date.now() >= deadline) {
+      const last = positional.find((p) => p.count === 1) ?? positional[0];
+      if (last) return read(last, { positional: true });
+      break;
+    }
     await sleep(150);
   }
 

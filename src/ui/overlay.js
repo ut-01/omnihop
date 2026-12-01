@@ -894,6 +894,8 @@ function installOverlay(config, html, css) {
   // button's marker is `ui:F:cancel`, so pressing it again opens nothing.
   let fState = 'idle';
   let fItem = null;
+  // Every item of the picked list, as it is now: what a field pick is checked against.
+  let fItems = () => [];
   let bodySeq = 0;
   // Whether anything has been done since the item was picked.
   let bodyUsed = false;
@@ -976,6 +978,8 @@ function installOverlay(config, html, css) {
       }
 
       fItem = chosen.level;
+      const itemSelector = chosen.cands[0].selector;
+      fItems = () => (parentEl.isConnected ? Array.from(parentEl.querySelectorAll(itemSelector)) : [fItem]);
       fState = 'body';
       bodySeq = 0;
       bodyUsed = false;
@@ -1210,7 +1214,10 @@ function installOverlay(config, html, css) {
     }
     const key = fieldArmedKey;
     bodyUsed = true;
-    finishPick({ key, rel, tag: el.tagName.toLowerCase(), text: textOf(el) });
+    const items = fItems();
+    finishPick({
+      key, rel, matches: fieldMatches(rel, items), items: items.length, tag: el.tagName.toLowerCase(), text: textOf(el),
+    });
     say('Saved "' + key + '": ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
     fieldArmedKey = null;
   }

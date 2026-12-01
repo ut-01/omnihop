@@ -1024,7 +1024,10 @@ function buildExampleConfigWithComments() {
     "strict": ${JSON.stringify(def.quality.strict)},
 
     // Largest tolerated drop in row count against the last good run, from 0 to 1.
-    "maxRowDropRatio": ${JSON.stringify(def.quality.maxRowDropRatio)}
+    "maxRowDropRatio": ${JSON.stringify(def.quality.maxRowDropRatio)},
+    // Largest tolerated drop in repeat iterations (pages read) against the last good run,
+    // 0..1. 1 turns the check off.
+    "maxIterationDropRatio": ${JSON.stringify(def.quality.maxIterationDropRatio)}
   },
 
   "repeat": {

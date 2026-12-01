@@ -264,6 +264,13 @@ don't "simplify" them away):
 - `locator.count()` does **not** auto-wait. All candidates are polled against one shared
   deadline (`RESOLVE_WAIT_MS`), so a list that renders row shells before filling them does
   not fail in the gap.
+- Field reads (`forRead`) never take a **positional** fallback (`generalize.js#isPositional`)
+  before the deadline, and its use is data suspect: once the real element is gone, position
+  names a different one. A unique candidate beats an ambiguous one; matches that read
+  differently are suspect too. `ir.js` ranks field candidates against all items at record
+  time. A positional primary is normal (table cells) and not judged.
+- A guarded advance (inside an `if`) that is skipped while `untilGone` is enabled is
+  `page-turn-failed` unless `allowNoopAdvance`.
 - Action targets need `requireVisible` + `preferUnique`. An attached-but-hidden match is
   what turns into a 30-second actionability timeout; an ambiguous one silently clicks the
   wrong row.
@@ -314,7 +321,14 @@ don't "simplify" them away):
 - `HANDLER_FAILED` is fatal (`isFatal`), exits `17` and publishes nothing. `gatePlay`
   ignores the "0 items processed" drift rule for such a run, which would otherwise report
   `10` for what the abort itself caused.
-- Handler results and errors are redacted before they are cut short.
+- Handler results and errors are redacted before they are cut short; every string in a result
+  is redacted before it is serialised.
+- Stray rejections and throws are attributed through `AsyncLocalStorage`
+  (`createStrayTrap`): a handler's becomes `HANDLER_FAILED`; anyone else's keeps Node's
+  default. The `node --test` runner traps these itself, so test them in a child process.
+- `quality.js` also judges what no step reports: branches against the baseline
+  (`checkBranches`, opt-out `"expect": "may-be-false"`), vanished fields and a drop in repeat
+  iterations. All are compared only for complete runs with the same `--times`.
 - A field extracted inside a branch is tallied in `stats.conditionalFields`, so
   `quality.js` judges it only on rows that took the branch (`emptyRate: null` if none did).
 

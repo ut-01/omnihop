@@ -92,6 +92,8 @@ async function captureFingerprint(page, flow, stats = {}) {
   };
 }
 
+const COMPARED_KEYS = ['selectorCounts', 'foreachIterations', 'repeatIterations', 'quality'];
+
 // Only a MISSING fingerprint means "no history yet". One that cannot be read or parsed
 // throws: treating it as absent would switch every comparison off and then overwrite it.
 function loadPreviousFingerprint(siteId, sitesDir) {
@@ -110,10 +112,25 @@ function loadPreviousFingerprint(siteId, sitesDir) {
   } catch (err) {
     problem = err.message;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  // An object holding nothing a run could be compared with ("{}") would switch every
+  // check off just as quietly as no file at all.
+  const isObject = !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+  const comparable = isObject && COMPARED_KEYS.some((key) => parsed[key] !== undefined);
+  if (isObject && !comparable) problem = 'it holds nothing to compare a run with';
+  if (!comparable) {
     throw new Error(`${file} is corrupt (${problem}). Repair it, or delete it to start a new baseline.`);
   }
   return parsed;
+}
+
+// The status of the latest line in history.jsonl, or null.
+function lastStatus(siteId, sitesDir) {
+  try {
+    const lines = fs.readFileSync(path.join(siteDir(siteId, sitesDir), 'history.jsonl'), 'utf8').trim().split('\n');
+    return JSON.parse(lines[lines.length - 1]).status ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // The baseline is only advanced by a run that was NOT broken.
@@ -199,4 +216,5 @@ module.exports = {
   saveFingerprint,
   classifyDrift,
   driftSelectorsFor,
+  lastStatus,
 };

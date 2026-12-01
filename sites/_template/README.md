@@ -60,6 +60,15 @@ If the pick lands outside the entry, it tells you and re-arms the same field
 automatically. If the overlay cannot build a selector unique to that spot, the **level
 stepper** opens instead (see below) so you can step up to a wrapper that can be addressed.
 
+The saved `relativeSelectors` are ranked against every entry of the list: those matching at
+most one element in each come first, named ones (class, id, attribute) before positional ones
+(`:nth-child`, a bare tag). Positional ones are dropped when a named one covers at least half
+the entries. At replay a unique match wins over an ambiguous one, and a positional fallback is
+read only when nothing else matched. The data is then suspect (exit `15`), as it is when a
+field comes from a fallback on some rows and is missing on others, or from several matches that
+read differently. A positional **primary** selector is fine. Fix the selectors in `flow.json`,
+or `accept` the run to approve those selectors as they are.
+
 ### Picking an element you cannot click: the level stepper
 
 Every pick (container, item, field) hit-tests the innermost element under the cursor, so
@@ -280,7 +289,7 @@ Seven step kinds, nestable:
     "timeoutMs": 3000 },
   "then": [ ... ],
   "else": [ ... ],                   // optional; at least one of the two needs a step
-  "expect": "usually-true" }         // optional: warn when false
+  "expect": "usually-true" }         // optional: "usually-true" or "may-be-false"
 
 { "kind": "call",                    // hand-authored only - see "Your own code: call"
   "scope": "page" | "item" | "detail", // what ctx.text()/ctx.count() are relative to
@@ -371,6 +380,8 @@ advance action). If no new rows appear in time:
 | still enabled | step error `page-turn-failed` |
 | still enabled, with `"allowNoopAdvance": true` on the repeat | warning `advance-no-op`; the loop ends |
 
+The same table applies when the advance click sits inside an `if` that did not run it.
+
 Set `allowNoopAdvance` only for a site whose "Next" or "Load More" stays enabled on the
 last page and does nothing: from the outside that is the same as pagination breaking
 part-way, which the flag would also hide. Hitting `times` while there are more rows to
@@ -413,7 +424,21 @@ An `if` runs `then` or `else`. Both hold ordinary steps and may sit inside `repe
 **Which branch ran** is logged (`branch-taken` in `--log=json`) and counted per step in the
 run record's `branches`. `verify` lists every non-empty branch it never ran
 (`branch never exercised: steps[0].then ...`) without failing for it - check those by hand.
-`"expect": "usually-true"` adds an `expect-false` warning, once per step per run.
+
+**A branch that stops being taken** is data suspect in `play` (exit `15`, baseline held until
+`accept`), compared with the last good run made with the same `--times`:
+
+| Code | When |
+|---|---|
+| `branch-vanished` | a branch that ran then runs zero times |
+| `branch-list-skipped` | a branch holding a `foreach`/`repeat` runs less often and the other side more often |
+| `field-vanished` | a field that had data then has a step that never ran |
+| `expect-never-true` | `usually-true` and false every time (also without a baseline, and in `verify`) |
+
+`"expect": "may-be-false"` opts an `if` out: none of these judge it, and fields extracted only
+under it may stop appearing. Use it for a truly occasional branch, such as a banner or a badge
+that some days no entry has. `"expect": "usually-true"` adds an `expect-false` warning, once
+per step per run, and leaves an unused `else` alone.
 
 **Fields and gates.** A field extracted inside a branch keeps its column on every row (null
 when the branch was not taken). Rows that did not take the branch are left out of that
@@ -422,7 +447,9 @@ no field has any value is still data suspect. In the drift check, a list or next
 control that only appears inside a branch warns instead of reporting `BROKEN`.
 
 An advance click may sit inside an `if` in a `repeat`; the loop then ends when `untilGone`
-is gone or disabled.
+is gone or disabled. An `if` that skips the click while the control is still enabled is the step
+error `page-turn-failed`, unless the repeat sets `allowNoopAdvance`. `verify` also fails when
+such a click never ran.
 
 ### Your own code: `call`
 
@@ -451,6 +478,10 @@ policy.
 
 The return value is logged and stored in the run record's `calls` as JSON, cut at 2000
 characters; it does not change any row.
+
+A rejection or exception the handler leaves uncaught (a promise nobody awaits, a throwing
+timer) fails the run the same way as a thrown error, and in `run --all` only that site. One
+arriving after the run has ended is logged and makes the process exit `17`.
 
 A thrown error, a timeout (`timeoutMs`, default 30000) or going over the per-run limit
 (`--max-handler-calls` / `maxHandlerCalls`, default 1000) ends the whole run, from inside

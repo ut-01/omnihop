@@ -35,7 +35,7 @@ test('DATA_SUSPECT is exit code 15 and no existing code moved', () => {
 
 test('quality config defaults and validation', () => {
   const load = (quality) => loadConfig({ cwd: '/tmp', searchUp: false, env: {}, cliOverrides: { quality } });
-  assert.deepStrictEqual(load({}).quality, { strict: true, maxRowDropRatio: 0.5 });
+  assert.deepStrictEqual(load({}).quality, { strict: true, maxRowDropRatio: 0.5, maxIterationDropRatio: 0.25 });
   assert.throws(() => load({ maxRowDropRatio: 1.5 }), /maxRowDropRatio/);
   assert.throws(() => load({ strict: 'yes' }), /quality\.strict/);
 });
