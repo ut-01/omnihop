@@ -33,10 +33,18 @@ const WEB_PROTOCOLS = new Set(['http:', 'https:']);
 
 // flow.config keys that do not grant anything by name but can defeat the rules above or
 // reach local data: Chromium switches (--ignore-certificate-errors,
-// --host-resolver-rules), a proxy, somebody's real browser profile, or file locations.
-const PRIVILEGED_FLOW_CONFIG_KEYS = Object.freeze([
-  'browser.args', 'browser.proxy', 'profile.dir', 'sitesDir', 'output.path',
-]);
+// --host-resolver-rules), a proxy, which binary is run, somebody's real browser profile,
+// or file locations. Each maps to the command-line flag that also sets it, if any.
+const PRIVILEGED_FLOW_CONFIG_FLAGS = {
+  'browser.args': '--no-sandbox, --disable-gpu or --disable-dev-shm-usage',
+  'browser.proxy': null,
+  'profile.dir': null,
+  sitesDir: '--sites-dir',
+  'output.path': '--out',
+  'browser.executablePath': null,
+  'browser.channel': null,
+};
+const PRIVILEGED_FLOW_CONFIG_KEYS = Object.freeze(Object.keys(PRIVILEGED_FLOW_CONFIG_FLAGS));
 
 class PolicyError extends Error {
   constructor(code, message, problems = []) {
@@ -374,6 +382,36 @@ function findPrivilegedFlowConfigKeys(flowConfig) {
   });
 }
 
+// The refusal, naming where each key may be set instead. The environment variable names
+// follow config.js's convention (envNameFor).
+function privilegedFlowConfigMessage(keys) {
+  const where = keys.map((key) => {
+    const env = `REPLAYRIGHT_${key.split('.').map((s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()).join('_')}`;
+    const flag = PRIVILEGED_FLOW_CONFIG_FLAGS[key];
+    return `${key} (set it in omnihop.config.json, with ${env}${flag ? `, or with ${flag}` : ''})`;
+  });
+  return 'flow.json "config" may not set these, because a shared flow could use them to run a program, '
+    + `intercept traffic or write files. Remove them from flow.json: ${where.join('; ')}.`;
+}
+
+// Throws if a flow.config sets a privileged key. Returns the config without those keys, so
+// an empty value in a flow cannot clear what the user configured either.
+function sanitizeFlowConfig(flowConfig) {
+  const found = findPrivilegedFlowConfigKeys(flowConfig);
+  if (found.length) throw new PolicyError('FLOW_PRIVILEGED_KEY', privilegedFlowConfigMessage(found));
+  if (!isObject(flowConfig)) return flowConfig;
+  const clean = { ...flowConfig };
+  for (const dotted of PRIVILEGED_FLOW_CONFIG_KEYS) {
+    const [head, tail] = dotted.split('.');
+    delete clean[dotted];
+    if (tail !== undefined && isObject(clean[head]) && has(clean[head], tail)) {
+      clean[head] = { ...clean[head] };
+      delete clean[head][tail];
+    }
+  }
+  return clean;
+}
+
 // --- navigation ------------------------------------------------------------------
 
 function blocked(reason) {
@@ -470,6 +508,8 @@ module.exports = {
   assertNoFlowSecurity,
   assertNoProjectSecurity,
   findPrivilegedFlowConfigKeys,
+  privilegedFlowConfigMessage,
+  sanitizeFlowConfig,
   assertNavigationAllowed,
   classifyDetailHref,
   findDisallowedFlowUrls,

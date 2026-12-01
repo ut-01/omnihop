@@ -49,6 +49,7 @@ const DOCUMENTED_DEFAULTS = {
   sitesDir: './sites',
   browser: {
     channel: null,
+    executablePath: null,
     args: [],
     viewport: null,
     userAgent: null,

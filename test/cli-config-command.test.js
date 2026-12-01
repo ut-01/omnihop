@@ -3,6 +3,7 @@
 // cmdConfig), so a user can see what value is actually in effect after all 5 layers
 // merge without tracing loadConfig() by hand. Same execSync-against-a-tmp-cwd pattern as
 // test/cli-ergonomics.test.js.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -57,9 +57,9 @@
 //     "config": { "timeouts": { "settleMs": 20000 },
 //                 "browser": { "locale": "de-DE" } } }
 //
-// Same deep-merge rules as every other layer. Keys that describe how the flow was FOUND
-// rather than how it RUNS (`sitesDir`) are accepted but meaningless there - the flow has
-// already been located by the time its own config is read.
+// Same deep-merge rules as every other layer, except that a flow may not set the keys
+// policy.js lists as privileged (the browser binary, its arguments and proxy, and file
+// locations).
 //
 // ---------------------------------------------------------------------------------
 // Relationship to constants.js
@@ -81,6 +81,7 @@ const {
   SETTLE_TIMEOUT_MS,
   HEADLESS_PROBE_TIMEOUT_MS,
 } = require('./constants');
+const { sanitizeFlowConfig } = require('./policy');
 
 const CONFIG_FILENAME = 'omnihop.config.json';
 const ENV_PREFIX = 'REPLAYRIGHT_';
@@ -103,6 +104,8 @@ const DEFAULTS = {
     // Playwright browser channel ('chrome', 'msedge', ...). null = bundled Chromium,
     // which is what every recording so far was made against.
     channel: null,
+    // Path to a Chromium-based browser to run instead (Brave, ...). null = Playwright's.
+    executablePath: null,
     // EXTRA Chromium args, appended to constants.js's CHROMIUM_ARGS - not a replacement
     // for them. Those two args fix launch friction that applies to every run (see the
     // comment on CHROMIUM_ARGS); this is for environment-specific additions like
@@ -125,15 +128,16 @@ const DEFAULTS = {
     screen: '1920x1080x24',
   },
 
+  // See browser.js, which is what reads these.
   profile: {
-    // Recording profiles persist in os.tmpdir()/playright-profile-<id> so cookie banners
-    // and logins survive between sessions. Turning this off means a throwaway profile dir
-    // per recording.
+    // Record, verify and play share ~/.omnihop/profiles/<id> so cookie banners and logins
+    // carry over. Turning this off means every run starts with no saved state.
     persist: true,
-    // Wipe cookies/storage before and after recording, so the session starts and ends
-    // logged-out. OFF by default: on by default is fatal for any flow behind a login.
+    // Recording only: wipe cookies/storage before and after, so the session starts and
+    // ends logged-out. OFF by default: on by default is fatal for any flow behind a login.
     clearTracking: false,
-    // Override the profile directory entirely. null = the os.tmpdir() convention above.
+    // Override the profile directory entirely. null = the convention above. Relative
+    // paths resolve like sitesDir.
     dir: null,
   },
 
@@ -207,6 +211,7 @@ const TYPES = {
   'sitesDir': { type: 'string' },
 
   'browser.channel': { type: 'string', nullable: true },
+  'browser.executablePath': { type: 'string', nullable: true },
   'browser.args': { type: 'string[]' },
   'browser.viewport': { type: 'viewport', nullable: true },
   'browser.userAgent': { type: 'string', nullable: true },
@@ -724,8 +729,9 @@ function loadConfig({
     layers.push('env');
   }
 
-  // Layer 4 - flow.config.
-  const flowLayer = flowConfig !== undefined ? flowConfig : (flow && flow.config);
+  // Layer 4 - flow.config. A flow may be somebody else's file: it throws here if it tries
+  // to choose the browser, its proxy or arguments, or where files go (see policy.js).
+  const flowLayer = sanitizeFlowConfig(flowConfig !== undefined ? flowConfig : (flow && flow.config));
   if (flowLayer !== undefined && flowLayer !== null) {
     mergeLayer(config, flowLayer, 'flow.json "config"');
     layers.push('flow');
@@ -742,6 +748,10 @@ function loadConfig({
   }
 
   validate(config);
+  // Like sitesDir, so a scheduled run finds the same profile from any directory.
+  if (config.profile.dir) {
+    config.profile.dir = path.resolve(foundPath ? path.dirname(foundPath) : cwd, config.profile.dir);
+  }
 
   // Whether someone STATED output.path for this run. A config file repeating the default
   // (which `init` scaffolds) does not count; the environment, flow.config and the command

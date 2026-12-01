@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const { parseArgs } = require('util');
-const { chromium } = require('playwright');
 
 const { recordSite, sitePaths: recordSitePaths, countSteps } = require('./record');
 const { verifyFlow } = require('./verify');
@@ -14,8 +13,10 @@ const drift = require('./drift');
 const { probeRequiresHeaded } = require('./headless-probe');
 const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = require('./log');
 const { runsDir } = require('./run-record');
-const { CHROMIUM_ARGS, EXIT_CODE } = require('./constants');
+const { EXIT_CODE } = require('./constants');
 const { ensureDisplay } = require('./display');
+const { withBrowser, selfVerifyLaunch } = require('./browser');
+const { findPrivilegedFlowConfigKeys, privilegedFlowConfigMessage } = require('./policy');
 const { loadConfig, resolveSitesDir, defaults, CONFIG_FILENAME } = require('./config');
 const { findSecretRefs } = require('./secrets');
 const { validateFlow } = require('./flow-validate');
@@ -93,8 +94,10 @@ Options:
                                  requiresHeaded directly.
   --clear-tracking               record only. Wipe cookies/storage from the profile dir
                                  before and after recording, so the session starts and
-                                 ends logged-out. Off by default - the profile persists
-                                 so cookie banners and logins survive between sessions.
+                                 ends logged-out. Off by default - record, verify and
+                                 play share one profile per site in
+                                 ~/.omnihop/profiles/<id>, so cookie banners and logins
+                                 carry over. Replay never wipes it.
   --times <n>                    Override every repeat block's iteration count. Capped by
                                  config.repeat.maxTimes (default 50) - raise it in
                                  omnihop.config.json if you really mean more.
@@ -192,11 +195,10 @@ function runFlowOptionsFrom(config) {
     settleTimeoutMs: config.timeouts.settleMs,
     repeatDefaultTimes: config.repeat.defaultTimes,
     repeatMaxTimes: config.repeat.maxTimes,
-    // browser.args is EXTRA args appended to constants.js's CHROMIUM_ARGS (see
-    // config.js) - this already carries whatever --disable-dev-shm-usage/--disable-gpu/
-    // --no-sandbox mapped to via configFromCliArgs, so cli.js has no need to rebuild
-    // that list by hand a second time.
-    chromiumArgs: config.browser.args,
+    // Consumed by browser.js. browser.args already carries whatever
+    // --disable-dev-shm-usage/--disable-gpu/--no-sandbox mapped to via configFromCliArgs.
+    browser: config.browser,
+    profile: config.profile,
   };
 }
 
@@ -211,31 +213,6 @@ function sitePaths(siteId, sitesDir) {
     actions: path.join(dir, 'last-recording.actions.json'),
     failures: path.join(dir, 'failures'),
   };
-}
-
-// A headed launch needs a real X display. On a normal desktop DISPLAY is already set
-// and ensureDisplay() is a no-op; on an unattended headless Linux box (the actual point
-// of `play` on a `requiresHeaded` site) it stands up a scoped Xvfb here. Skipped
-// entirely when going headless - no display is needed, and ensureDisplay() would only
-// do pointless work (or worse, throw over a missing Xvfb binary nobody needed).
-async function withPage(headless, fn, displayArgs = {}, extraArgs = []) {
-  const displayHandle = headless ? { dispose: () => {} } : await ensureDisplay({ mode: displayArgs.display, screen: displayArgs.screen });
-  try {
-    const allArgs = [...CHROMIUM_ARGS, ...extraArgs];
-    const browser = await chromium.launch({ headless, args: allArgs });
-    try {
-      const context = await browser.newContext();
-      return await fn(await context.newPage());
-    } finally {
-      await browser.close().catch(() => {});
-    }
-  } finally {
-    // Same finally-tier as the browser close above, not a separate afterthought: an
-    // orphaned Xvfb process is exactly the leak this module exists to prevent, and it
-    // must be reaped on every exit path, including one where chromium.launch() itself
-    // threw.
-    displayHandle.dispose();
-  }
 }
 
 // Sets flow.requiresHeaded, either from an explicit --requires-headed override or from the
@@ -276,7 +253,7 @@ async function cmdRecord(args) {
       dir: config.profile.dir,
       display: config.display.mode,
       screen: config.display.screen,
-      chromiumArgs: config.browser.args,
+      browser: config.browser,
       sitesDir: resolvedSitesDir,
     });
     resetBaseline({ siteId: args.id, siteDir: paths.dir });
@@ -292,6 +269,7 @@ async function cmdRecord(args) {
       artifactsDir: paths.failures,
       quality: config.quality,
       ...runFlowOptionsFrom(config),
+      ...selfVerifyLaunch({ siteId: args.id, profile: config.profile }),
     });
 
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
@@ -345,6 +323,7 @@ async function cmdVerify(args) {
       headless: verifyHeadless,
       artifactsDir: sitePaths(args.id, resolvedSitesDir).failures,
       quality: configWithCliArgs.quality,
+      siteId: args.id,
       ...runFlowOptionsFrom(configWithCliArgs),
       ...output.runOptions,
     }));
@@ -382,7 +361,13 @@ async function cmdPlay(args) {
   // headless UNLESS this site was auto-detected (or --requires-headed'd, at record/verify
   // time) as needing headed mode - see headless-probe.js.
   const output = openOutput({ config: configWithCliArgs, siteId: args.id, siteDir: paths.dir, command: 'play' });
-  const { stats, fingerprint } = await guardOutput(output, () => withPage(args.headless ?? !flow.requiresHeaded, async (page) => {
+  const launch = {
+    siteId: args.id,
+    headless: args.headless ?? !flow.requiresHeaded,
+    browser: configWithCliArgs.browser,
+    profile: configWithCliArgs.profile,
+  };
+  const { stats, fingerprint } = await guardOutput(output, () => withBrowser(launch, configWithCliArgs.display, async (page) => {
     const runStats = await runFlow(flow, {
       page,
       artifactsDir: paths.failures,
@@ -391,7 +376,7 @@ async function cmdPlay(args) {
     });
     // Captured while the browser is still open and sitting on the final page.
     return { stats: runStats, fingerprint: await drift.captureFingerprint(page, flow, runStats) };
-  }, { display: configWithCliArgs.display.mode, screen: configWithCliArgs.display.screen }, configWithCliArgs.browser.args));
+  }));
 
   logInfo(`done: ${stats.actions} action(s), ${stats.repeatIterations} repeat iteration(s), ${stats.foreachIterations} item(s)`, { event: EVENT.PLAY_COMPLETED });
   for (const f of stats.fallbacks) logWarn(`${f.path} ${f.message}`, { event: EVENT.STEP_FALLBACK, path: f.path });
@@ -806,6 +791,9 @@ function cmdValidate(args) {
   }
   const flow = JSON.parse(fs.readFileSync(flowPath, 'utf8'));
   const { errors, warnings } = validateFlow(flow);
+  // play and verify refuse these, so a flow that sets one is not valid.
+  const privileged = findPrivilegedFlowConfigKeys(flow.config);
+  if (privileged.length) errors.push(privilegedFlowConfigMessage(privileged));
 
   for (const w of warnings) logWarn(w);
   for (const e of errors) logError(e);
@@ -856,6 +844,11 @@ function buildExampleConfigWithComments() {
     // Arrays REPLACE across config layers rather than concatenating.
     "args": ${JSON.stringify(def.browser.args)},
 
+    // Path to another Chromium-based browser, e.g.
+    // "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser". null = bundled
+    // Chromium. Record and replay should use the same browser.
+    "executablePath": ${JSON.stringify(def.browser.executablePath)},
+
     // Viewport size: { width, height } or null to let Playwright pick its own default.
     "viewport": ${JSON.stringify(def.browser.viewport)},
 
@@ -882,15 +875,17 @@ function buildExampleConfigWithComments() {
   },
 
   "profile": {
-    // Recording profiles persist in os.tmpdir()/playright-profile-<id> so cookie banners
-    // and logins survive between sessions. false = throwaway profile dir per recording.
+    // Record, verify and play share one browser profile per site, in
+    // ~/.omnihop/profiles/<id>, so logins and cookie choices carry over.
+    // false = start every run with no saved state.
     "persist": ${JSON.stringify(def.profile.persist)},
 
-    // Wipe cookies/storage before and after recording, so the session starts and ends
-    // logged-out. OFF by default: on by default is fatal for any flow behind a login.
+    // Recording only: wipe cookies/storage before and after recording, so the session
+    // starts and ends logged-out. Replay never wipes. OFF by default.
     "clearTracking": ${JSON.stringify(def.profile.clearTracking)},
 
-    // Override the profile directory entirely. null = use the os.tmpdir() convention.
+    // Override the profile directory entirely. null = ~/.omnihop/profiles/<id>. Relative
+    // paths resolve against this file's directory.
     "dir": ${JSON.stringify(def.profile.dir)}
   },
 
@@ -951,12 +946,30 @@ function buildExampleConfigWithComments() {
 `;
 }
 
+// `--headless` and `--requires-headed` take an optional value, which parseArgs cannot
+// express: spell out the value so a bare flag means true wherever it appears.
+const OPTIONAL_BOOLEAN_FLAGS = new Set(['--headless', '--requires-headed']);
+
+function expandBooleanFlags(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (!OPTIONAL_BOOLEAN_FLAGS.has(flag)) {
+      out.push(flag);
+      continue;
+    }
+    const value = ['true', 'false'].includes(argv[i + 1]) ? argv[++i] : 'true';
+    out.push(`${flag}=${value}`);
+  }
+  return out;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const command = argv[0] && !argv[0].startsWith('--') ? argv[0] : null;
 
   const { values } = parseArgs({
-    args: command ? argv.slice(1) : argv,
+    args: expandBooleanFlags(command ? argv.slice(1) : argv),
     options: {
       id: { type: 'string' },
       url: { type: 'string' },
@@ -998,7 +1011,7 @@ async function main() {
     id: values.id,
     url: values.url,
     // `--headless` alone means true; `--headless=false` means false; absent means "let
-    // the command decide". Bare `--headless false` also works via parseArgs.
+    // the command decide". `--headless false` also works (see expandBooleanFlags).
     headless: values.headless === undefined ? undefined : values.headless !== 'false',
     // Same shape as `headless` - explicit override, skipping the automatic probe entirely
     // when set (record/verify only; play/emit/list ignore it).

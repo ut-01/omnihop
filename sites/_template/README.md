@@ -122,24 +122,35 @@ you get a per-step report.
 | `fingerprint.json` / `history.jsonl` | Selector match counts per run, for drift detection. |
 | `failures/` | Screenshot + HTML captured at the moment any step failed. |
 
-## Recording profile
+## Browser profile
 
-Every recording launches Chromium against a persistent profile dir, controlled by
-`omnihop.config.json`'s `profile` block (see `src/config.js`):
+`record`, `verify` and `play` open the same persistent browser profile, controlled by
+`omnihop.config.json`'s `profile` block (see `src/browser.js`):
 
 | Key | Default | Effect |
 |---|---|---|
-| `profile.persist` | `true` | `true` reuses the stable `os.tmpdir()/playright-profile-<id>` dir across recordings of this site. `false` launches against a fresh, uniquely-named temp dir that is deleted again once the run ends — nothing survives to the next recording. |
-| `profile.clearTracking` | `false` | When `true`, cookies/local storage/session storage/IndexedDB/preferences are wiped from the profile dir both *before* launch and again *after* the browser closes, so the session starts and ends logged-out. |
-| `profile.dir` | `null` | Overrides the profile directory entirely — e.g. pin it somewhere outside the OS temp dir so it survives a reboot that would otherwise clear `/tmp`. |
+| `profile.persist` | `true` | `true` uses `~/.omnihop/profiles/<id>` for every run of this site. `false` runs with no saved state at all. A profile left in the old `<tmp>/playright-profile-<id>` location is moved on first use. |
+| `profile.clearTracking` | `false` | Recording only. Wipes cookies/local storage/session storage/IndexedDB/preferences both *before* launch and again *after* the browser closes; the check that follows the recording then runs without the profile. `verify` and `play` never wipe. |
+| `profile.dir` | `null` | Uses this directory as the profile instead (even when `persist` is `false`). Relative paths resolve like `sitesDir`. Not settable from `flow.json`. |
 
-**The tradeoff runs both ways.** Persisting the profile (the default) means a flow
-inherits cookies and session state across runs: fewer cookie-banner dismissals, fewer
-re-logins, and any auth state you established by hand keeps working. It also means a
-stale or poisoned session — an expired login, a consent choice the site later re-prompts
-for, a tracking cookie that changes what the site serves — can silently affect every
-subsequent recording or replay until someone notices and clears it by hand (or sets
-`clearTracking: true`, or `persist: false` for a clean slate every time).
+One run at a time per profile: a `<profile>.lock` file guards it, and a second run stops
+with an error naming the holder.
+
+**The tradeoff runs both ways.** The saved profile (the default) means logins and consent
+choices carry from the recording into every replay. It also means a step recorded to log
+in or to dismiss a banner may find nothing to click on replay (delete it, or set
+`persist: false`), and a stale session can affect every later run until it is cleared by
+hand (delete the profile directory, or record again with `clearTracking: true`). Cookies
+without an expiry date do not survive a browser restart.
+
+### `config` in flow.json
+
+A flow's own `config` object tunes that site (timeouts, `browser.locale`,
+`browser.userAgent`, `output.mode`, ...). It may **not** set `browser.args`,
+`browser.proxy`, `browser.executablePath`, `browser.channel`, `profile.dir`, `sitesDir`
+or `output.path`: a shared flow could use those to run a program, intercept traffic or
+write files, so `play`, `verify`, `config` and `validate` refuse it. Set them in
+`omnihop.config.json`, a `REPLAYRIGHT_*` environment variable, or a command-line flag.
 
 ## Batch running many sites: `run --all` and `tags`
 

@@ -2,6 +2,7 @@
 // columns, tags, and last-run status pulled from sites/<id>/runs/<iso>.json
 // (src/run-record.js), plus a --porcelain escape hatch that reproduces the original
 // plain tab-separated format for any script parsing `list`'s output.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -1,5 +1,6 @@
 // Real-browser behaviour of the toolbar: keyboard use, cancelling, refusals, messages,
 // panels and isolation from the page.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

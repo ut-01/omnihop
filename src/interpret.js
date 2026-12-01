@@ -15,8 +15,8 @@
 // blocks and silently dropped the inner one.
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
 const candidates = require('./candidates');
+const { openBrowser } = require('./browser');
 const { resolveSecrets } = require('./secrets');
 const { createChunkedWriter } = require('./output');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
@@ -28,7 +28,6 @@ const {
   MAX_DELAY_MS,
   SETTLE_TIMEOUT_MS,
   RESOLVE_WAIT_MS,
-  CHROMIUM_ARGS,
   CHUNK_BYTES_LIMIT,
 } = require('./constants');
 
@@ -852,14 +851,21 @@ async function runFlow(flow, options = {}) {
   stats._pending = [];
   stats._pendingBytes = 0;
 
-  let browser = null;
+  let session = null;
   let page = options.page ?? null;
 
   if (!page) {
-    const allArgs = [...CHROMIUM_ARGS, ...(options.chromiumArgs ?? [])];
-    browser = await chromium.launch({ headless: opts.headless, args: allArgs });
-    const context = await browser.newContext();
-    page = await context.newPage();
+    // A saved profile is used only when the caller names one (siteId, userDataDir or
+    // profile.dir) - see browser.js.
+    session = await openBrowser({
+      siteId: options.siteId,
+      userDataDir: options.userDataDir,
+      browser: options.browser,
+      profile: options.profile,
+      headless: opts.headless,
+      extraArgs: options.chromiumArgs,
+    });
+    page = session.page;
   }
 
   try {
@@ -877,7 +883,7 @@ async function runFlow(flow, options = {}) {
     delete stats._pending;
     delete stats._pendingBytes;
     delete stats._fallbackKeys;
-    if (browser) await browser.close().catch(() => {});
+    if (session) await session.close();
   }
 
   return stats;

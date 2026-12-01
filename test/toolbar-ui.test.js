@@ -1,5 +1,6 @@
 // Toolbar labels and layout: visible plain-language button text, unchanged markers, and a
 // toolbar that stays usable in both orientations at every corner.
+require('./helpers/temp-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
