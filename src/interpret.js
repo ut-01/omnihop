@@ -543,6 +543,16 @@ async function expectDownload(step, promise) {
 async function runAction(step, ctx) {
   const action = step.action || {};
 
+  // A `returnsToList` step exists to undo a same-tab navigation. When the detail was
+  // opened in its own tab there is nothing to go back from - closing the tab IS the
+  // return, and the list page was never disturbed.
+  if (step.returnsToList && ctx.detailRef?.ownTab) {
+    await ctx.detailRef.page.close().catch(() => {});
+    ctx.detailRef.page = null;
+    ctx.detailRef.ownTab = false;
+    return;
+  }
+
   if (PAGE_LEVEL_ACTIONS.has(action.name)) {
     if (action.name === 'navigate') {
       // Skip a navigate to where we already are - runFlow() honours flow.startUrl
@@ -585,16 +595,6 @@ async function runAction(step, ctx) {
   const isItemScoped = scopeName === 'item';
   if (isItemScoped && !ctx.item) {
     throw malformed('step is item-scoped but is not inside a foreach (malformed flow)');
-  }
-
-  // A `returnsToList` step exists to undo a same-tab navigation. When the detail was
-  // opened in its own tab there is nothing to go back from - closing the tab IS the
-  // return, and the list page was never disturbed.
-  if (step.returnsToList && ctx.detailRef?.ownTab) {
-    await ctx.detailRef.page.close().catch(() => {});
-    ctx.detailRef.page = null;
-    ctx.detailRef.ownTab = false;
-    return;
   }
 
   const detailPage = ctx.detailRef?.page || ctx.page;
@@ -1474,7 +1474,8 @@ const readsOnly = (steps) => !!steps?.some((step) => step.kind === 'extract')
   && steps.every((step) => (step.kind === 'extract' || isValueCheck(step)) && !step.waitFor && !step.pauseMs);
 
 // Does this step look at the current row?
-const needsRow = (step) => step.kind === 'extract' || (step.scope === 'item' && step.check?.type !== 'field')
+const needsRow = (step) => step.kind === 'extract' || step.kind === 'foreach'
+  || (step.scope === 'item' && step.check?.type !== 'field')
   || !!step.condition?.relativeSelectors;
 
 // How many rows each page of a paged list gave. A list that adds to itself ("Load More")
@@ -1496,7 +1497,18 @@ async function runForeach(step, ctx) {
   // candidates, and no fallback report for whatever happens to match in that instant.
   const resolveItems = async (subCtx, { polling = false } = {}) => {
     const shared = polling ? { waitMs: 0, onFallback: undefined } : {};
-    const parent = await resolveTarget(subCtx, step, ctx.page, step.parentSelectors, {
+    // A list inside a list: looked for within the enclosing item first, so that each
+    // item gives its own entries and not the first item's again.
+    let root = ctx.page;
+    if (ctx.item) {
+      for (const selector of step.parentSelectors) {
+        if (await candidates.scopedLocator(ctx.item, selector).count().catch(() => 0)) {
+          root = ctx.item;
+          break;
+        }
+      }
+    }
+    const parent = await resolveTarget(subCtx, step, root, step.parentSelectors, {
       what: 'foreach parent',
       requireUnique: true,
       ...shared,

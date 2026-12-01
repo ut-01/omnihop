@@ -432,6 +432,14 @@ a set time, or "at least N items", which fails the run if they never arrive. A d
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
 up to three times, with a `page-retry` warning.
 
+## What it does not do yet
+
+- Save fields from an item's own page, or from a page without a list: **+ Field** works
+  only on a list item.
+- Read lists inside embedded frames, or upload files.
+
+`test/use-cases.test.js` lists the site patterns that are tested.
+
 ## Checking data and calling your code
 
 - **Check** makes a replay fail when the page, or a saved value, is not as expected. While
