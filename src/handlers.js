@@ -5,10 +5,11 @@
 // reads flow.json, a config file or the environment to find code, and nothing is
 // evaluated from text.
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 const { walkSteps } = require('./steps');
 const { scopedLocator } = require('./candidates');
-const { logInfo, logWarn, EVENT } = require('./log');
-const { HANDLER_TIMEOUT_MS, MAX_HANDLER_CALLS } = require('./constants');
+const { logInfo, logWarn, logError, EVENT } = require('./log');
+const { HANDLER_TIMEOUT_MS, MAX_HANDLER_CALLS, EXIT_CODE } = require('./constants');
 
 // How much of a handler's return value is kept in the log and the run record.
 const MAX_OUTPUT_LENGTH = 2000;
@@ -114,13 +115,15 @@ function createContext({ stepPath, args, fields, page, scope, secrets, allowPage
   return { context: Object.freeze(context), finish: () => { finished = true; } };
 }
 
-// A return value as one redacted, bounded line of JSON. Redacted before it is cut, and as
-// text, so keys and escaped spellings are covered too.
+// A return value as one redacted, bounded line of JSON. Every string in it is redacted
+// first, before JSON escapes it again; the JSON text is then redacted too, for keys. Both
+// before it is cut.
 function describeOutput(value, secrets) {
   if (value === undefined) return undefined;
   let json;
   try {
-    json = JSON.stringify(value);
+    const plain = JSON.stringify(value);
+    if (plain !== undefined) json = JSON.stringify(secrets.redactDeep(JSON.parse(plain)));
   } catch {
     return '[unserializable]';
   }
@@ -129,36 +132,124 @@ function describeOutput(value, secrets) {
   return safe.length > MAX_OUTPUT_LENGTH ? `${safe.slice(0, MAX_OUTPUT_LENGTH)}...` : safe;
 }
 
+const describeError = (err) => {
+  try {
+    return String(err?.message ?? err);
+  } catch {
+    return 'it threw something that cannot be printed';
+  }
+};
+
+// --- stray errors -------------------------------------------------------------
+//
+// A rejection or throw that a handler leaves behind (a promise nobody awaits, a timer)
+// would end the process, and with it every other site of a batch. Whatever starts inside a
+// handler call carries that call in its async context, so it can be told apart from
+// everyone else's errors, which still end the process.
+const calls = new AsyncLocalStorage();
+const listeners = {
+  unhandledRejection: (reason) => onStray('unhandledRejection', reason),
+  uncaughtException: (error) => onStray('uncaughtException', error),
+};
+
+function installTrap() {
+  for (const [event, listener] of Object.entries(listeners)) {
+    if (!process.listeners(event).includes(listener)) process.on(event, listener);
+  }
+}
+
+function onStray(event, error) {
+  const call = calls.getStore();
+  if (call) {
+    call.trap.add(call, error);
+    return;
+  }
+  // Not a handler's. With nobody else listening, put Node's own behaviour back.
+  if (process.listenerCount(event) > 1) return;
+  process.removeListener(event, listeners[event]);
+  process.nextTick(() => { throw error; });
+}
+
+let failedLate = false;
+// The run is over and may already have reported success: the process must not.
+function failProcess() {
+  if (failedLate) return;
+  failedLate = true;
+  process.on('exit', (code) => { if (!code) process.exitCode = EXIT_CODE.HANDLER_FAILED; });
+}
+
+// One per run. `run` runs a handler call so that its stray errors come here, failing the
+// call at once if it is still running; `check` throws the first one not yet reported;
+// after `close` they can only be logged and fail the process.
+function createStrayTrap(secrets) {
+  let first = null;
+  let reported = false;
+  let closed = false;
+  const trap = {
+    add(call, error) {
+      const message = describeError(error);
+      const safe = (secrets ? secrets.redactString(message) : message).split('\n')[0];
+      const failure = new HandlerError(`handler ${JSON.stringify(call.name)} left a stray error nothing caught: ${safe}`);
+      failure.stepPath = call.stepPath;
+      if (closed) {
+        logError(`${call.stepPath} ${failure.message} (after its run had ended)`, { event: EVENT.STEP_FAILED, path: call.stepPath });
+        failProcess();
+        return;
+      }
+      first ??= failure;
+      call.reject?.(failure);
+    },
+    run({ name, stepPath }, fn) {
+      installTrap();
+      const call = { trap, name, stepPath };
+      return new Promise((resolve, reject) => {
+        call.reject = (failure) => {
+          reported = true;
+          reject(failure);
+        };
+        calls.run(call, fn).then(resolve, reject);
+      }).finally(() => { call.reject = null; });
+    },
+    // Rejections are reported after the microtasks that caused them: let them arrive.
+    async check() {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (!first || reported) return;
+      reported = true;
+      throw first;
+    },
+    close() { closed = true; },
+  };
+  return trap;
+}
+
 // Runs one call. Resolves { durationMs, output }; throws HandlerError on a timeout or
 // anything the handler throws. A handler that overruns cannot be stopped, only abandoned.
-async function runHandler({ name, fn, timeoutMs = HANDLER_TIMEOUT_MS, secrets, ...contextOptions }) {
+async function runHandler({
+  name, fn, timeoutMs = HANDLER_TIMEOUT_MS, secrets, trap = createStrayTrap(secrets), ...contextOptions
+}) {
   const { context, finish } = createContext({ secrets, ...contextOptions });
   const started = Date.now();
   const timedOut = () => new HandlerError(`handler ${JSON.stringify(name)} timed out after ${timeoutMs}ms - raise this step's "timeoutMs"`);
   let timer;
   let result;
   try {
-    result = await Promise.race([
+    result = await trap.run({ name, stepPath: context.path }, () => Promise.race([
       // It gets copies only: nothing here leads back to the flow's own objects.
       (async () => fn(context, context.args))(),
       new Promise((resolve, reject) => { timer = setTimeout(() => reject(timedOut()), timeoutMs); }),
-    ]);
+    ]));
     // Synchronous work holds the timer back; it still counts.
     if (Date.now() - started > timeoutMs) throw timedOut();
   } catch (err) {
     if (err instanceof HandlerError) throw err;
-    let message;
-    try {
-      message = String(err?.message ?? err);
-    } catch {
-      message = 'it threw something that cannot be printed';
-    }
+    const message = describeError(err);
     // Redacted before it is cut: a multi-line secret cut first would no longer match.
     throw new HandlerError(`handler ${JSON.stringify(name)} failed: ${secrets.redactString(message).split('\n')[0]}`);
   } finally {
     clearTimeout(timer);
     finish();
   }
+  await trap.check();
   const durationMs = Date.now() - started;
   const output = describeOutput(result, secrets);
   logInfo(`${context.path}call ${JSON.stringify(name)} done in ${durationMs}ms${output === undefined ? '' : `: ${output}`}`, {
@@ -176,4 +267,5 @@ module.exports = {
   resolveMaxCalls,
   loadHandlersFile,
   runHandler,
+  createStrayTrap,
 };

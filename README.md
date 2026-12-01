@@ -190,7 +190,7 @@ These optional keys control timing on a step:
 | `waitFor` | `{ "selector": "...", "state": "visible", "timeoutMs": 30000 }`. `state` is `visible`, `hidden` or `changed`. The **Wait** button writes `visible` or `hidden`; add `changed` by hand |
 | `timeoutMs` | How long to wait for this step's own element, in milliseconds. Must be above 0. Not used on `repeat` |
 | `pauseMs` | A fixed pause after this step, in milliseconds |
-| `allowNoopAdvance` | On a `repeat`: `true` if the next-page button stays enabled on the last page and does nothing |
+| `allowNoopAdvance` | On a `repeat`: `true` if the next-page button stays enabled on the last page and does nothing, or is left enabled by an `if` that does not click it |
 
 A misspelt or unknown step key stops `validate` and `play` with a message.
 
@@ -206,6 +206,7 @@ leaves an item's own page.
 
 ```json
 { "kind": "if",
+  "expect": "may-be-false",
   "condition": { "type": "exists", "selector": ".cookie-banner", "timeoutMs": 3000 },
   "then": [ { "kind": "action", "selectors": [".cookie-banner button"], "action": { "name": "click" } } ],
   "else": [] }
@@ -221,7 +222,23 @@ until the page is quiet, then up to `timeoutMs` (3000) before answering false, s
 answer costs that long; lower it for a check made on every item.
 
 Run records list how often each branch ran, and `verify` names the branches it never went
-down. Add `"expect": "usually-true"` to get a warning when a condition is false.
+down.
+
+A branch that stops being taken loses data without any step failing, so `play` compares each
+`if` with the last good run and marks the data suspect (exit `15`) when:
+
+- a branch that ran then runs zero times now;
+- a branch that holds a list (`foreach` or `repeat`) is skipped more often than it was;
+- a field that had data then never appears now.
+
+If a condition is really only true now and then, add `"expect": "may-be-false"` to that `if`:
+it is not judged, and fields only it extracts may stop appearing. `"expect": "usually-true"`
+warns on each false answer, fails a run (in `verify` too) where it was false every time, and
+does not mind an unused `else`.
+
+A next-page click inside an `if` must run while the next-page button is enabled. If the `if`
+skips it then, the run fails (the page did not turn) unless the `repeat` says
+`"allowNoopAdvance": true`. `verify` also fails when such a click never ran at all.
 
 ### Your own code: `call`
 
@@ -331,6 +348,9 @@ Flows that only visit `http` and `https` pages and use no placeholders need no c
 - Each step keeps several ways to find its element, best first. If the first fails, the
   next is tried and a warning is logged. That warning is often the first sign that the
   website changed.
+- A saved field prefers a selector that matches exactly one element. One that goes by
+  position (such as `span:nth-child(2)` or a bare `span`) is used as a fallback only when
+  nothing else matched, and makes the data suspect (see below).
 - Elements that are clicked or typed into must be visible.
 - After each action, replay waits until the page has stopped loading and changing. Lists are
   read once they stop changing and are not just "Loading..." rows, and a blank field is
@@ -375,11 +395,22 @@ matched before now matches nothing, or no items were processed, the run is `BROK
 of more than half is a warning. A broken run does not replace the saved counts, so it keeps
 failing until fixed. Every run is also logged in `history.jsonl`.
 
-**Suspect data.** A run is marked "data suspect" when a field that is not marked optional
-is empty in every row, or the number of rows drops sharply compared with the last accepted
-run
-(`quality.maxRowDropRatio`, default `0.5`). The previous good output is kept. If the new
-result is correct, run `omnihop accept --id=<id>` to approve it as the new baseline.
+**Suspect data.** A run is marked "data suspect" (exit `15`) when:
+
+- a field that is not marked optional is empty in every row, or empty far more often than
+  before;
+- the number of rows drops by more than `quality.maxRowDropRatio` (default `0.5`, so more
+  than half) against the last accepted run or the recent ones. Any smaller drop is a
+  warning;
+- the number of pages (repeat iterations) drops by more than
+  `quality.maxIterationDropRatio` (default `0.25`; `1` turns this off);
+- a field was read by a fallback that goes by position, by a fallback on some rows while
+  not found on others, or from a selector matching several elements that read differently;
+- an `if` stopped taking a branch (see [Conditions](#conditions-if)).
+
+Pages and branches are compared only between runs with the same `--times`. The previous good
+output is kept. If the new result is correct, run `omnihop accept --id=<id>` to approve it as
+the new baseline.
 
 ## Exit codes
 
@@ -394,9 +425,9 @@ Scheduled jobs can act on the exit code of `play` without reading the log.
 | `12` | The run did nothing |
 | `13` | A step failed (for example a `waitFor` timeout or a page that did not turn), or the run was stopped early |
 | `14` | A check (`assert`) failed |
-| `15` | Data suspect: a field is empty everywhere, or the row count dropped sharply. The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
+| `15` | Data suspect: missing or doubtful data (see [Detecting problems](#detecting-problems)). The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
 | `16` | The security policy refused a page, a secret or a setting, or the approvals file is invalid. Nothing is published. Every command can exit with this |
-| `17` | A `call` step's handler failed or timed out, or the call limit was reached. The run stops and nothing is published |
+| `17` | A `call` step's handler failed or timed out, left an error nothing caught, or the call limit was reached. The run stops and nothing is published (an error arriving after the run ended only sets the exit code) |
 
 `16` comes before all others: it ends the run at once. `run --all` shows it per site and
 itself exits `1`.
@@ -455,6 +486,7 @@ file.
 | `output.dedupeKey` | none | Field names that identify a row in `append` mode |
 | `quality.strict` | `true` | Strict data quality checking |
 | `quality.maxRowDropRatio` | `0.5` | Row drop that makes data suspect |
+| `quality.maxIterationDropRatio` | `0.25` | Drop in pages read that makes data suspect |
 | `browser.executablePath` | none | Run another Chromium-based browser, such as Brave |
 | `browser.channel` | none | A Playwright browser channel, such as `msedge` |
 | `browser.args` | `[]` | Extra browser switches |

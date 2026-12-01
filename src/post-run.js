@@ -22,7 +22,9 @@ const path = require('path');
 const { toCsv, toJson, readJsonl, mergeAppendRecords } = require('./output');
 const { resolveOutputPath, resolveOutputFormat } = require('./config');
 const { collectExtractKeys } = require('./interpret');
-const { buildProfile, evaluateQuality, nextBaseline, optionalKeys } = require('./quality');
+const {
+  buildProfile, evaluateQuality, nextBaseline, optionalKeys, occasionalKeys,
+} = require('./quality');
 const drift = require('./drift');
 const { buildRunRecord, writeRunRecord, sanitizeTimestamp } = require('./run-record');
 const { EXIT_CODE } = require('./constants');
@@ -212,6 +214,8 @@ function emptyListRun(output, err) {
     emptyRecordsSkipped: 0,
     branches: [],
     calls: [],
+    fieldReads: {},
+    advancesNeverRun: [],
     aborted: null,
     emptyList: message,
   };
@@ -262,15 +266,28 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
     ? { status: null, issues: [] }
     : drift.classifyDrift(compared, fingerprint);
 
-  const profile = buildProfile(stats.records, collectExtractKeys(flow.steps), {
+  const rows = buildProfile(stats.records, collectExtractKeys(flow.steps), {
     emptyRecordsSkipped: stats.emptyRecordsSkipped,
     times,
     optional: optionalKeys(flow.steps),
     conditional: stats.conditionalFields,
+    reads: stats.fieldReads,
+    occasional: occasionalKeys(flow.steps),
   });
+  const profile = rows && { ...rows, repeatIterations: stats.repeatIterations };
+  // Pages and branches are judged only for a complete run (a failed step explains the
+  // difference by itself), and compared only with a good run made with the same --times.
+  const complete = !stats.aborted && !stats.errors?.length;
+  const previousTimes = previous?.times ?? previous?.quality?.times ?? null;
+  const comparable = complete && !!previous && previousTimes === (times ?? null);
   const quality = stats.emptyList
     ? { status: 'SUSPECT', gate: true, issues: [{ severity: 'FAIL', code: 'empty-list', message: stats.emptyList }] }
-    : evaluateQuality(profile, previous?.quality, config.quality);
+    : evaluateQuality(profile, previous?.quality, config.quality, {
+      branches: complete ? stats.branches : [],
+      previousBranches: comparable ? previous.branches : undefined,
+      repeatIterations: stats.repeatIterations,
+      previousRepeatIterations: comparable ? previous.repeatIterations : undefined,
+    });
   const suspect = quality.status === 'SUSPECT';
 
   // A selector that resolved to nothing means the site changed - structural, and always
@@ -302,9 +319,15 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
   // The baseline only moves on a run that passed everything, was not suspect (which a run
   // can be and still pass, with quality.strict off) and was published as the real thing.
   const advance = ok && !suspect && !offTimes;
+  // What the next run is compared with, besides what drift.js counts.
+  const observed = fingerprint && {
+    ...fingerprint,
+    times: times ?? null,
+    ...(stats.branches?.length && { branches: stats.branches }),
+  };
   const fingerprintSaved = !!fingerprint && drift.saveFingerprint(
     siteId,
-    advance && profile ? { ...fingerprint, quality: nextBaseline(profile, before) } : fingerprint,
+    advance && profile ? { ...observed, quality: nextBaseline(profile, before) } : observed,
     driftStatus,
     sitesDir,
     { advance, dataStatus: quality.status }
@@ -333,7 +356,7 @@ function gatePlay({ config, flow, siteId, sitesDir, siteDir, stats, fingerprint,
       ],
       rejectedPath: rejectedPath || sidePath,
       // Approval starts a fresh baseline: older runs must not outvote it.
-      fingerprint: profile ? { ...fingerprint, quality: nextBaseline(profile, null) } : fingerprint,
+      fingerprint: profile ? { ...observed, quality: nextBaseline(profile, null) } : observed,
       append: output.append && !outputPath
         ? { records: stats.records, outputPath: output.finalPath, format: output.format, dedupeKey: output.dedupeKey }
         : null,
@@ -421,6 +444,9 @@ function acceptBaseline({ siteId, sitesDir, siteDir }) {
   try {
     const pendingPath = path.join(siteDir, PENDING_FILE);
     if (!fs.existsSync(pendingPath)) {
+      if (drift.lastStatus(siteId, sitesDir) === 'ACCEPTED') {
+        throw new Error(`nothing to accept for "${siteId}": the latest run was already accepted.`);
+      }
       throw new Error(`nothing to accept for "${siteId}": the latest run left nothing to approve `
         + '(a run that aborted or had failed steps cannot be accepted).');
     }

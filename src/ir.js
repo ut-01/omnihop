@@ -14,7 +14,9 @@
 // flight, so payload streams cannot interleave; and each per-step pairing is
 // cross-checked against the action's own accessible name before being trusted.
 const { MARKER_PREFIX, REPEAT_DEFAULT_TIMES } = require('./constants');
-const { isOverlayAction, parseMarker, nameFilterValue, rankItemCandidates } = require('./generalize');
+const {
+  isOverlayAction, parseMarker, nameFilterValue, rankItemCandidates, rankFieldCandidates,
+} = require('./generalize');
 
 // Actions describing the recording session's own tab management rather than anything
 // to replay. `navigate` IS kept - it is how a flow gets to its start page and how any
@@ -465,7 +467,11 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         // (exposeBinding, not the accessibility tree), so it is never subject to that
         // staleness. `marker.label` is kept as a fallback for a hand-built action log
         // whose field payload predates this field, i.e. has no `key` of its own.
-        open.body.push({ kind: 'extract', key: payload.key || marker.label, relativeSelectors: payload.rel });
+        open.body.push({
+          kind: 'extract',
+          key: payload.key || marker.label,
+          relativeSelectors: rankFieldCandidates(payload.rel, payload.matches, payload.items),
+        });
         continue;
       }
 

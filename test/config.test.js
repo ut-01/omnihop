@@ -71,7 +71,7 @@ const DOCUMENTED_DEFAULTS = {
   timeouts: { resolveWaitMs: 8000, settleMs: 10000, probeMs: 10000, quietMs: 500 },
   delays: { minMs: 500, maxMs: 1500 },
   repeat: { defaultTimes: 5, maxTimes: 50 },
-  quality: { strict: true, maxRowDropRatio: 0.5 },
+  quality: { strict: true, maxRowDropRatio: 0.5, maxIterationDropRatio: 0.25 },
   output: { path: 'sites/{id}/output.csv', format: 'auto', mode: 'overwrite', dedupeKey: null },
   log: { format: 'text' },
 };

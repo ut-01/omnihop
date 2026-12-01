@@ -11,7 +11,9 @@
 // selector. Surviving on a fallback is a pass for a daily run but a fail for a fresh
 // recording, because it means the selector we would have chosen is already wrong.
 const { runFlow, collectExtractKeys } = require('./interpret');
-const { buildProfile, evaluateQuality, optionalKeys } = require('./quality');
+const {
+  buildProfile, evaluateQuality, optionalKeys, occasionalKeys,
+} = require('./quality');
 const { inlineBranches } = require('./steps');
 const { selectorsOf } = require('./condition');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
@@ -173,8 +175,10 @@ async function verifyFlow(flow, options = {}) {
     emptyRecordsSkipped: stats.emptyRecordsSkipped,
     optional: optionalKeys(flow.steps),
     conditional: stats.conditionalFields,
+    reads: stats.fieldReads,
+    occasional: occasionalKeys(flow.steps),
   });
-  const quality = evaluateQuality(profile, null, options.quality);
+  const quality = evaluateQuality(profile, null, options.quality, { branches: stats.branches });
 
   const unexercisedBranches = unexercised(stats.branches);
   printReport({ shapeProblems, advisories, stats, quality, unexercisedBranches });
@@ -182,6 +186,9 @@ async function verifyFlow(flow, options = {}) {
   const reasons = [];
   if (shapeProblems.length) reasons.push(`${shapeProblems.length} structural problem(s)`);
   if (stats.errors.length) reasons.push(`${stats.errors.length} failed step(s)`);
+  for (const a of stats.advancesNeverRun) {
+    reasons.push(`the advance step of the repeat at ${a.path} (${JSON.stringify(a.selector)}) sits inside an if and never ran`);
+  }
   if (stats.aborted) reasons.push('the run aborted');
   if (stats.fallbacks.length) reasons.push(`${stats.fallbacks.length} step(s) needed a fallback selector`);
   if (stats.actions === 0) reasons.push('no steps executed at all');

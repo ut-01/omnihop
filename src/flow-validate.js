@@ -106,6 +106,8 @@ function validateCondition(step, stepPath, errors) {
   }
 }
 
+const EXPECTATIONS = ['usually-true', 'may-be-false'];
+
 function validateIf(step, stepPath, errors) {
   validateCondition(step, stepPath, errors);
   if (!Array.isArray(step.then)) errors.push(`${stepPath}: if step needs a "then" array`);
@@ -113,8 +115,8 @@ function validateIf(step, stepPath, errors) {
   if (!isNonEmptyArray(step.then) && !isNonEmptyArray(step.else)) {
     errors.push(`${stepPath}: if step needs at least one step in "then" or "else"`);
   }
-  if (step.expect !== undefined && step.expect !== 'usually-true') {
-    errors.push(`${stepPath}: expect must be "usually-true" when given, got ${JSON.stringify(step.expect)}`);
+  if (step.expect !== undefined && !EXPECTATIONS.includes(step.expect)) {
+    errors.push(`${stepPath}: expect must be "usually-true" or "may-be-false" when given, got ${JSON.stringify(step.expect)}`);
   }
 }
 
