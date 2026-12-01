@@ -112,6 +112,13 @@ function launchSettings(browser = {}, { headless, persistent, extraArgs = [] }) 
   return settings;
 }
 
+// flow.viewport, if it is a plausible window size.
+function recordedViewport(flow) {
+  const { width, height } = flow?.viewport ?? {};
+  const plausible = (n) => Number.isInteger(n) && n >= 200 && n <= 10000;
+  return plausible(width) && plausible(height) ? { width, height } : undefined;
+}
+
 // config.js's browser.* as Playwright context options. `viewport` undefined leaves
 // Playwright's own default; null means "the real window size".
 function contextSettings(browser = {}, defaultViewport) {
@@ -182,7 +189,8 @@ async function openBrowser({
   }
   const release = profileDir ? lockProfile(profileDir, siteId) : () => {};
   const launch = launchSettings(browser, { headless, persistent: !!profileDir, extraArgs });
-  const options = contextSettings(browser, viewport);
+  // The size the flow was recorded at, unless browser.viewport or the caller says otherwise.
+  const options = contextSettings(browser, viewport === undefined ? recordedViewport(flow) : viewport);
 
   let instance = null;
   let context;

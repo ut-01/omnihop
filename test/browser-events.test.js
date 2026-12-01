@@ -31,6 +31,11 @@ const PAGES = {
   '/list': '<ul id="items" style="padding:24px;width:300px"><li class="item" style="padding:16px"><a href="/detail" target="_blank">One</a></li>'
     + '<li class="item" style="padding:16px"><a href="/detail" target="_blank">Two</a></li></ul><button>Next</button>',
   '/detail': '<button onclick="this.textContent=\'shown\'">Show</button>',
+  '/wide': '<style>#full{display:none}@media(min-width:1400px){#full{display:block}}</style>'
+    + '<div id="full"><button onclick="document.title=\'picked\'">Reports</button></div><p>x</p>',
+  '/banner': '<button>Search</button><div class="cookie-wall" style="position:fixed;inset:0">we use cookies</div>',
+  '/suggest': '<input aria-label="City" id="c"><div id="s"></div><script>c.addEventListener("keyup",()=>{'
+    + 's.innerHTML=c.value.length>2?"<button onclick=\\"document.title=\'picked\'\\">Paris</button>":""})</script>',
   '/freeze': '<button onclick="setTimeout(() => { for (;;) {} }, 0)">Freeze</button><button>After</button>',
 };
 
@@ -81,7 +86,7 @@ function record(siteId, route, drive) {
 }
 
 async function replay(flow, options = {}) {
-  const context = await browser.newContext();
+  const context = await browser.newContext(options.context);
   const page = await context.newPage();
   try {
     const stats = await runFlow(flow, { page, resolveWaitMs: 3000, minDelayMs: 0, maxDelayMs: 0, ...options });
@@ -323,4 +328,82 @@ test('a play told to stop exits at once, publishing nothing and holding no lock'
   assert.ok(Date.now() - sent < 10000);
   assert.ok(!fs.existsSync(path.join(dir, '.run.lock')));
   assert.ok(!fs.existsSync(path.join(dir, 'fingerprint.json')));
+});
+
+test('the window size of a recording is kept and used to replay it', async () => {
+  const { flow } = await recordSite({
+    siteId: 'wide',
+    url: `${base}/wide`,
+    headless: true,
+    viewport: { width: 1600, height: 900 },
+    userDataDir: tmp(),
+    drive: async (page) => {
+      await page.getByRole('button', { name: 'Reports' }).click();
+      await page.waitForTimeout(500);
+    },
+  });
+  assert.deepStrictEqual(flow.viewport, { width: 1600, height: 900 });
+  // runFlow launching its own browser.
+  const stats = await runFlow(flow, { resolveWaitMs: 3000 });
+  assert.deepStrictEqual(stats.errors, []);
+  // A configured size wins.
+  const narrow = await runFlow(
+    { ...flow, steps: flow.steps.map((s) => ({ ...s, timeoutMs: 500 })) },
+    { browser: { viewport: { width: 800, height: 600 } } },
+  );
+  assert.strictEqual(narrow.errors.length, 1);
+});
+
+test('a covered button names what is covering it', async () => {
+  const { stats } = await replay(flowFor('/banner', [click('Search', { timeoutMs: 1500 })]));
+  assert.match(stats.errors[0].message, /cookie-wall.*is covering it/);
+});
+
+test('suggestions that need real typing are brought up by typing again', async () => {
+  const fill = {
+    kind: 'action', scope: 'page', selectors: ['#c'], action: { name: 'fill', text: 'Par' },
+  };
+  const result = await replay(flowFor('/suggest', [fill, click('Paris')]));
+  assert.deepStrictEqual(result.stats.errors, []);
+  assert.strictEqual(result.title, 'picked');
+  assert.deepStrictEqual(types(result.stats.warnings), ['retyped']);
+});
+
+test('recording again keeps the earlier file, its tags and its settings', async () => {
+  const drive = async (page) => page.getByRole('button', { name: 'Stay' }).click();
+  await record('again', '/popup', drive);
+  const file = sitePaths('again').flow;
+  const first = {
+    ...JSON.parse(fs.readFileSync(file, 'utf8')),
+    tags: ['daily'], config: { timeouts: { settleMs: 20000 } }, requiresHeaded: true, requiresHeadedSetByUser: true,
+  };
+  fs.writeFileSync(file, JSON.stringify(first));
+
+  // Nothing captured: nothing is replaced.
+  await record('again', '/popup', async () => {});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), first);
+
+  const { flow } = await record('again', '/popup', drive);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const key of ['tags', 'config', 'requiresHeaded', 'requiresHeadedSetByUser']) {
+    assert.deepStrictEqual(saved[key], first[key], key);
+    assert.deepStrictEqual(flow[key], first[key], key);
+  }
+  const backup = path.join(path.dirname(file), 'flow.previous.json');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(backup, 'utf8')), first);
+});
+
+test('a tagged batch does not pass over a flow it cannot read', async () => {
+  const root = tmp();
+  fs.mkdirSync(path.join(root, 'broken'));
+  fs.writeFileSync(path.join(root, 'broken', 'flow.json'), '{ not json');
+  const child = spawn(process.execPath, [
+    path.join(__dirname, '..', 'src', 'cli.js'), 'run', '--all', '--tag=daily', `--sites-dir=${root}`,
+  ]);
+  let output = '';
+  child.stdout.on('data', (data) => { output += data; });
+  child.stderr.on('data', (data) => { output += data; });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.strictEqual(code, 1, output);
+  assert.match(output, /broken: exit=1/);
 });

@@ -30,6 +30,7 @@ const { gotoAllowed } = require('./security');
 const { childLists, walkSteps } = require('./steps');
 const { hasLiteralPassword } = require('./password');
 const { ensureDisplay } = require('./display');
+const { writeAtomic } = require('./files');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -216,12 +217,41 @@ function reportDialogAnswers() {
   }
 }
 
+// What somebody set up around a flow, which recording it again must not undo.
+const KEPT_KEYS = ['tags', 'config'];
+
+// Writes a new recording over any earlier one. A recording with no steps (a window closed
+// too soon) leaves the earlier flow alone; otherwise the earlier file is kept beside it.
+// Returns false when nothing was written.
+function saveRecording(flow, flowPath) {
+  let previous = null;
+  if (fs.existsSync(flowPath)) {
+    const raw = fs.readFileSync(flowPath, 'utf8');
+    try { previous = JSON.parse(raw); } catch { /* kept as a file all the same */ }
+    if (!flow.steps.length) return false;
+    const backup = path.join(path.dirname(flowPath), 'flow.previous.json');
+    writeAtomic(backup, raw);
+    logWarn(`the earlier recording is saved as ${path.basename(backup)}; edits made to its steps by hand are `
+      + 'not carried over');
+  }
+  for (const key of KEPT_KEYS) {
+    if (previous?.[key] !== undefined) flow[key] = previous[key];
+  }
+  if (previous?.requiresHeadedSetByUser) {
+    flow.requiresHeaded = previous.requiresHeaded;
+    flow.requiresHeadedSetByUser = true;
+  }
+  writeAtomic(flowPath, JSON.stringify(flow, null, 2));
+  return true;
+}
+
 async function recordSession({ siteId, url, drive, security, context, paths, profileDir }) {
   const savedProfile = !!profileDir;
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
   const markerState = { rOpen: false, fOpen: false, position: null, orientation: null };
+  let viewport = null;
 
   await context.exposeBinding('__pwEvent', (_source, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -350,6 +380,13 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
       tell(page, 'upload-unsupported', 'Choosing a file to upload cannot be replayed. This flow will fail at that step.');
     }
 
+    // The window the steps were done in: replay uses the same size, or a page that lays
+    // itself out by width may hide what was clicked.
+    if (!viewport && action.name !== 'openPage' && action.name !== 'closePage') {
+      viewport = page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null);
+      pending.push(viewport);
+    }
+
     if (action.name === 'fill') {
       pending.push(isPasswordField(page, action).then((isPassword) => {
         if (isPassword) entry.action.__password = true;
@@ -420,14 +457,19 @@ async function recordSession({ siteId, url, drive, security, context, paths, pro
     });
   });
 
+  const size = await viewport;
+  if (size) flow.viewport = size;
+
   fs.writeFileSync(paths.actions, JSON.stringify({ actionLog, overlayEvents }, null, 2));
-  fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+  const keptPrevious = !saveRecording(flow, paths.flow);
 
   logInfo(`Recorded ${actionLog.length} raw action(s) -> ${countSteps(flow.steps)} replayable step(s).`, { event: EVENT.RECORDING_COMPLETED });
-  logInfo(`Wrote ${path.relative(REPO_ROOT, paths.flow)}`);
+  if (!keptPrevious) logInfo(`Wrote ${path.relative(REPO_ROOT, paths.flow)}`);
   // The caveats were logged as they happened.
   for (const warning of warnings.filter((w) => !caveats.includes(w))) logWarn(`${warning.type}: ${warning.message}`);
-  if (!flow.steps.length) logError('Nothing replayable was recorded.');
+  if (!flow.steps.length) {
+    logError(`Nothing replayable was recorded.${keptPrevious ? ' The previous flow.json was kept.' : ''}`);
+  }
 
   return { flow, warnings, paths, savedProfile, profileDir };
 }

@@ -480,6 +480,30 @@ async function followNewTab(ctx, step, page, popupPromise) {
   }
 }
 
+// A box that suggests as you type may listen for key presses, which filling it in one go
+// does not send: type the last value again, key by key.
+async function retypeLastFill(ctx) {
+  const fill = ctx.stats._lastFill;
+  if (!fill) return false;
+  ctx.stats._lastFill = null;
+  try {
+    await fill.locator.fill('', { timeout: 1000 });
+    await fill.locator.pressSequentially(fill.text, { delay: 40, timeout: 5000 });
+  } catch {
+    return false;
+  }
+  note(ctx, 'warnings', {
+    type: 'retyped',
+    message: 'the click target did not appear until the text before it was typed key by key',
+  });
+  return true;
+}
+
+// Playwright says what is on top of a target only deep inside its message.
+function coveringElement(message) {
+  return /(<[^\n]{1,200}?>)[^\n]*? intercepts pointer events/.exec(message)?.[1] ?? null;
+}
+
 async function expectDownload(step, promise) {
   if (await promise) return;
   const err = new Error(
@@ -586,11 +610,11 @@ async function runAction(step, ctx) {
     if (action.name === 'click' && !optional) {
       targetOptions.assistAfterMs = OPTIONAL_WAIT_MS;
       targetOptions.assist = async () => {
-        const shown = await revealByHover(scope, selectors);
-        if (shown) {
+        if (await revealByHover(scope, selectors)) {
           note(ctx, 'warnings', { type: 'revealed-by-hover', message: 'the click target was hidden until its menu was hovered' });
+          return true;
         }
-        return shown;
+        return retypeLastFill(ctx);
       };
     }
     target = await resolveTarget(ctx, step, scope, selectors, targetOptions);
@@ -671,11 +695,19 @@ async function runAction(step, ctx) {
     }
     if (err.name === 'TimeoutError') {
       const waited = step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS;
-      err.message = `${action.name} on ${JSON.stringify(selector)} timed out after ${waited}ms `
-        + `waiting for it to be actionable - raise this step's "timeoutMs"\n${err.message}`;
+      const cover = coveringElement(err.message);
+      const advice = cover
+        ? `${cover} is covering it (a banner or pop-up?) - record the click that closes it, and mark that step `
+          + '"optional": true if it does not always appear'
+        : 'waiting for it to be actionable - raise this step\'s "timeoutMs"';
+      err.message = `${action.name} on ${JSON.stringify(selector)} timed out after ${waited}ms: ${advice}\n${err.message}`;
     }
     throw err;
   }
+  // Secrets are left out: they are typed once, into the field they were approved for.
+  ctx.stats._lastFill = action.name === 'fill' && !action.password && !/\{\{env:/.test(action.text ?? '') && action.text
+    ? { locator, text: action.text }
+    : null;
   if (popup) await followNewTab(ctx, step, actingPage, popup);
   if (download) await expectDownload(step, download);
   if (advancing) ctx.repeatExit.clicked = true;
@@ -1686,6 +1718,7 @@ async function runFlow(flow, options = {}) {
   stats.consecutiveErrors = 0;
   stats._fallbackKeys = new Set();
   stats._noisySteps = new Set();
+  stats._lastFill = null;
   stats._noted = new Set();
   stats._branches = new Map();
   stats._advances = new Map();
@@ -1791,6 +1824,7 @@ async function runFlow(flow, options = {}) {
     delete stats._pendingBytes;
     delete stats._fallbackKeys;
     delete stats._noisySteps;
+    delete stats._lastFill;
     // Every if in the flow, in document order, reached or not.
     walkSteps(flow.steps, (step, { where }) => {
       if (step.kind !== 'if') return;

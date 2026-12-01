@@ -26,6 +26,7 @@ const { reportSavedProfileSteps } = require('./src/saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./src/post-run');
 const drift = require('./src/drift');
 const { settleHeadedness } = require('./src/headless-probe');
+const { writeAtomic } = require('./src/files');
 const { setLogFormat, setLogSiteId } = require('./src/log');
 const { ensureDisplay } = require('./src/display');
 const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
@@ -205,11 +206,10 @@ async function record(options = {}) {
       sitesDir: resolvedSitesDir,
       security,
     });
-    resetBaseline({ siteId, siteDir: paths.dir });
-
     if (!flow.steps.length) {
       return { flow, paths, warnings, verified: false, verify: null, emittedPath: null };
     }
+    resetBaseline({ siteId, siteDir: paths.dir });
 
     const emittedPath = path.join(paths.dir, 'flow.js');
     try {
@@ -217,8 +217,8 @@ async function record(options = {}) {
     } catch (err) {
       // The recording is kept, marked as never having passed.
       flow.verified = false;
-      fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
-      fs.writeFileSync(emittedPath, emitFlow(flow));
+      writeAtomic(paths.flow, JSON.stringify(flow, null, 2));
+      writeAtomic(emittedPath, emitFlow(flow));
       throw err;
     }
     await resolveRequiresHeaded(flow, options, config, security);
@@ -235,9 +235,9 @@ async function record(options = {}) {
     // `verified` is recorded in the file so `play` can warn when a flow was never proven
     // to work - see cli.js's cmdRecord for the full reasoning.
     flow.verified = verifyResult.ok;
-    fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+    writeAtomic(paths.flow, JSON.stringify(flow, null, 2));
 
-    fs.writeFileSync(emittedPath, emitFlow(flow));
+    writeAtomic(emittedPath, emitFlow(flow));
 
     const savedProfileSteps = await reportSavedProfileSteps(flow, {
       siteId, profileDir, security, headless: options.headless ?? false, ...runFlowOptionsFrom(config),
@@ -284,7 +284,7 @@ async function verify(options = {}) {
   // convenience must never leak into the saved flow.json.
   await resolveRequiresHeaded(flow, options, configWithFlow, security);
   const paths = sitePathsFor(siteId, resolvedSitesDir);
-  fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+  writeAtomic(paths.flow, JSON.stringify(flow, null, 2));
 
   if (options.times !== undefined) overrideTimes(flow.steps, options.times);
 

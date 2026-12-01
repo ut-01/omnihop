@@ -12,6 +12,7 @@ const { reportSavedProfileSteps } = require('./saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./post-run');
 const drift = require('./drift');
 const { settleHeadedness } = require('./headless-probe');
+const { writeAtomic } = require('./files');
 const { logInfo, logWarn, logError, setLogFormat, setLogSiteId, EVENT } = require('./log');
 const { runsDir } = require('./run-record');
 const { EXIT_CODE } = require('./constants');
@@ -294,9 +295,11 @@ async function cmdRecord(args) {
       sitesDir: resolvedSitesDir,
       security,
     });
+    if (!flow.steps.length) {
+      process.exitCode = 1;
+      return;
+    }
     resetBaseline({ siteId: args.id, siteDir: paths.dir });
-    if (!flow.steps.length) process.exitCode = 1;
-    if (!flow.steps.length) return;
 
     const emitted = path.join(paths.dir, 'flow.js');
     try {
@@ -304,8 +307,8 @@ async function cmdRecord(args) {
     } catch (err) {
       // The recording is kept, marked as never having passed.
       flow.verified = false;
-      fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
-      fs.writeFileSync(emitted, emitFlow(flow));
+      writeAtomic(paths.flow, JSON.stringify(flow, null, 2));
+      writeAtomic(emitted, emitFlow(flow));
       logWarn(`the recording is saved in ${path.relative(process.cwd(), paths.flow)} but was not checked`);
       throw err;
     }
@@ -326,9 +329,9 @@ async function cmdRecord(args) {
     // to work - a scheduled job silently running an unverified flow is how the previous
     // versions produced empty output for days without anyone noticing.
     flow.verified = ok;
-    fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+    writeAtomic(paths.flow, JSON.stringify(flow, null, 2));
 
-    fs.writeFileSync(emitted, emitFlow(flow));
+    writeAtomic(emitted, emitFlow(flow));
     logInfo(`Readable view written to ${path.relative(process.cwd(), emitted)} (debug only - flow.json is what runs).`);
 
     await reportSavedProfileSteps(flow, {
@@ -367,7 +370,7 @@ async function cmdVerify(args) {
   // Resolved and persisted BEFORE any `--times` override below - that override is a
   // one-off smoke-run convenience and must never leak into the saved flow.json.
   await resolveRequiresHeaded(flow, args, configWithCliArgs, security);
-  fs.writeFileSync(sitePaths(args.id, resolvedSitesDir).flow, JSON.stringify(flow, null, 2));
+  writeAtomic(sitePaths(args.id, resolvedSitesDir).flow, JSON.stringify(flow, null, 2));
 
   if (args.times !== undefined) overrideTimes(flow.steps, args.times);
 
@@ -666,9 +669,9 @@ function enumerateSitesForRun(sitesDir, tag) {
       const flow = JSON.parse(fs.readFileSync(path.join(sitesDir, entry.name, 'flow.json'), 'utf8'));
       if (Array.isArray(flow.tags) && flow.tags.includes(tag)) ids.push(entry.name);
     } catch {
-      // Unreadable flow.json can't be shown to carry the requested tag - skip it silently
-      // here; an untagged run (no --tag) would still have included it and hit the same
-      // parse error inside play() itself, where it's reported per-site instead.
+      // It may well be one of the tagged ones: run it, so that the batch fails and says why
+      // rather than passing without it.
+      ids.push(entry.name);
     }
   }
   return ids;
@@ -882,7 +885,7 @@ function cmdTag(args) {
   if (args.tagRemove) tags.delete(args.tagRemove);
   flow.tags = [...tags];
 
-  fs.writeFileSync(flowPath, JSON.stringify(flow, null, 2));
+  writeAtomic(flowPath, JSON.stringify(flow, null, 2));
   logInfo(`${args.id} tags: ${flow.tags.length ? flow.tags.join(', ') : '(none)'}`);
 }
 

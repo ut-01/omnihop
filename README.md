@@ -118,6 +118,16 @@ These need nothing from you; record as you normally would.
 - **Menus that open on hover:** hovering is not recorded, so replay hovers the menu itself
   when the item it has to click is hidden.
 
+- **Window size:** replay uses the size you recorded at, so a page that rearranges itself on
+  narrow windows looks the same. A `browser.viewport` setting overrides it.
+- **Search boxes with suggestions:** if a suggestion does not appear, replay types the text
+  again one key at a time.
+- **Banners and pop-ups:** if something covers a button, the error names it. Record the click
+  that closes it and mark that step `"optional": true` if it only sometimes appears.
+
+Recording a site again keeps its tags and settings and saves the earlier flow as
+`flow.previous.json`. A recording with no steps changes nothing.
+
 Choosing a file to upload cannot be replayed. The recorder says so as soon as you do it.
 
 ### Cancelling

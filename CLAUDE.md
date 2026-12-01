@@ -323,6 +323,13 @@ don't "simplify" them away):
 - `maxRunMs` (`withinRunLimit`) sets `opts.cancelled`, after which abandoned steps may not
   report or start anything, and `stats.timedOut`, which skips the drift comparison.
 
+- Two repairs run only when a click target has not appeared: hovering a hidden menu
+  (`revealByHover`) and retyping the previous `fill` key by key (`retypeLastFill`, never for
+  a password or `{{env:}}` value). Both warn.
+- `saveRecording` (record.js) is the only writer of a new recording: it keeps `tags`, `config`
+  and an explicit headed choice, backs up to `flow.previous.json`, and writes nothing for an
+  empty recording.
+
 ### Conditions and handlers: `src/condition.js`, `src/handlers.js`
 
 - `evaluateCondition` returns false only from an observation made on a quiet page; every

@@ -345,6 +345,12 @@ recorder writes it when you return to an earlier tab. A confirm or prompt with n
 `dialogs` is cancelled and reported as a `dialog-dismissed` warning. A click on a hidden
 menu item is preceded by hovering what encloses it (`revealed-by-hover` warning).
 
+### Window size
+
+`"viewport": { "width": 1440, "height": 900 }` at the top of the flow is the window it was
+recorded in. Replay uses it unless `browser.viewport` is set; remove it to replay at the
+default size.
+
 ### What replay waits for by itself
 
 - **After an action**, until the requests it started have finished and the content has
