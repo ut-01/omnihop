@@ -1113,6 +1113,19 @@ function expandBooleanFlags(argv) {
   return out;
 }
 
+// Playwright answers these by closing its browser and letting the program carry on, so a
+// run that was told to stop would finish, and could publish. Exiting releases the locks,
+// closes the browser and leaves the previous output as it was. `record` handles its own:
+// there Ctrl+C means "finish the recording".
+function stopOnSignals() {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.prependOnceListener(signal, () => {
+      logError(`stopped by ${signal} before the run finished`);
+      process.exit(code);
+    });
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const command = argv[0] && !argv[0].startsWith('--') ? argv[0] : null;
@@ -1160,6 +1173,8 @@ async function main() {
 
   if (values.help || !command) { usage(); process.exitCode = command ? 0 : 1; return; }
   if (!COMMANDS.includes(command)) { logError(`unknown command "${command}"`); usage(); process.exitCode = 1; return; }
+
+  if (['play', 'verify', 'run'].includes(command)) stopOnSignals();
 
   const args = {
     id: values.id,

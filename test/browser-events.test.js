@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const { chromium } = require('playwright');
 
@@ -292,4 +293,34 @@ test('a page that stays unavailable is named as the reason', async () => {
   assert.strictEqual(hits['/flaky/down'], 3);
   assert.deepStrictEqual(types(stats.warnings), ['page-retry', 'page-retry', 'page-error-status']);
   assert.strictEqual(stats.errors.length, 1);
+});
+
+test('a browser closed part way through does not pass', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  setTimeout(() => page.close(), 700);
+  const stats = await runFlow(flowFor('/popup', [click('Stay', { pauseMs: 1500 })]), { page, minDelayMs: 0, maxDelayMs: 0 });
+  await context.close();
+  assert.match(stats.aborted, /browser was closed/);
+});
+
+test('a play told to stop exits at once, publishing nothing and holding no lock', async () => {
+  const dir = sitePaths('stop').dir;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'flow.json'), JSON.stringify({
+    ...flowFor('/popup', [click('Stay', { pauseMs: 30000 })]), siteId: 'stop', verified: true,
+  }));
+  const child = spawn(process.execPath, [
+    path.join(__dirname, '..', 'src', 'cli.js'), 'play', '--id=stop', `--sites-dir=${sitesDir}`, '--headless',
+  ]);
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  // The lock appears once the run has started.
+  while (!fs.existsSync(path.join(dir, '.run.lock'))) await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  const sent = Date.now();
+  child.kill('SIGTERM');
+  assert.strictEqual(await exited, 143);
+  assert.ok(Date.now() - sent < 10000);
+  assert.ok(!fs.existsSync(path.join(dir, '.run.lock')));
+  assert.ok(!fs.existsSync(path.join(dir, 'fingerprint.json')));
 });

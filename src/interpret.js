@@ -1767,6 +1767,9 @@ async function runFlow(flow, options = {}) {
         stats.aborted = err.message;
       }
     }
+    // A window closed by hand, or a browser that was killed, may have cut short a step
+    // that reports nothing: such a run must not pass.
+    if (page.isClosed()) stats.aborted ??= 'the browser was closed before the run finished';
   } catch (err) {
     redactError({ opts }, err);
     const refused = err instanceof PolicyError;

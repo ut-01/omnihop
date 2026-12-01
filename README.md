@@ -575,6 +575,9 @@ the first time they are used.
 
 ## Running on a schedule
 
+Stopping a `play` (Ctrl+C or `kill`) ends it at once with exit code 130 or 143 and leaves the
+previous output as it was.
+
 Run `play` from cron or any job runner and act on the exit code:
 
 ```bash
