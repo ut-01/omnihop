@@ -7,7 +7,8 @@ const { parseArgs } = require('util');
 const { recordSite, sitePaths: recordSitePaths, countSteps } = require('./record');
 const { verifyFlow } = require('./verify');
 const { runFlow } = require('./interpret');
-const { emitFlow } = require('./emit');
+const { emitFlow, refreshFlowView } = require('./emit');
+const { reportSavedProfileSteps } = require('./saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./post-run');
 const drift = require('./drift');
 const { probeRequiresHeaded } = require('./headless-probe');
@@ -285,7 +286,7 @@ async function cmdRecord(args) {
   const displayHandle = await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
   const snapshot = makeSnapshot();
   try {
-    const { flow, paths, savedProfile } = await recordSite({
+    const { flow, paths, savedProfile, profileDir } = await recordSite({
       snapshotTo: snapshot.dir,
       siteId: args.id,
       url: args.url,
@@ -335,6 +336,14 @@ async function cmdRecord(args) {
     fs.writeFileSync(emitted, emitFlow(flow));
     logInfo(`Readable view written to ${path.relative(process.cwd(), emitted)} (debug only - flow.json is what runs).`);
 
+    await reportSavedProfileSteps(flow, {
+      siteId: args.id,
+      profileDir,
+      security,
+      headless: args.headless ?? false,
+      ...runFlowOptionsFrom(config),
+    });
+
     if (!ok) process.exitCode = 1;
   } finally {
     snapshot.remove();
@@ -349,6 +358,7 @@ async function cmdVerify(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = loadFlow(args.id, resolvedSitesDir);
+  refreshFlowView(sitePaths(args.id, resolvedSitesDir).dir);
 
   // Loaded AFTER the flow so flow.json's own `config` key (per-site tuning a human wrote
   // down by hand) takes part as the flow.config layer, one step under CLI flags.
@@ -389,6 +399,7 @@ async function cmdVerify(args) {
     const { stats } = result;
 
     const { outputPath: written, exitCode } = finishVerify({ siteId: args.id, siteDir, result, output, startedAt, runStart });
+    refreshFlowView(siteDir);
     // verifyFlow() prints its own report; a list that matched nothing never reached it.
     if (stats.emptyList) logError(`NOT VERIFIED: ${stats.emptyList}`);
     if (written) logInfo(`wrote ${stats.records.length} row(s) to ${path.relative(process.cwd(), written)}`, { event: EVENT.OUTPUT_WRITTEN, path: written });
@@ -407,6 +418,7 @@ async function cmdPlay(args) {
   setLogFormat(config.log.format);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = loadFlow(args.id, resolvedSitesDir);
+  refreshFlowView(sitePaths(args.id, resolvedSitesDir).dir);
   const configWithCliArgs = loadConfig({ cwd: process.cwd(), flow, cliOverrides: { sitesDir: args.sitesDir }, cliArgs: args });
   setLogFormat(configWithCliArgs.log.format);
   const security = securityFrom(args);

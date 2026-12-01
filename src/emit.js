@@ -9,9 +9,13 @@
 // action lines and deleting excluded ones with `text.split(line).join('')`, a global
 // delete that could corrupt any line that happened to share a substring. Generating a
 // throwaway view from a structured source has none of those failure modes.
+const fs = require('fs');
+const path = require('path');
 const { REPEAT_DEFAULT_TIMES, CONDITION_TIMEOUT_MS } = require('./constants');
 const { inlineBranches } = require('./steps');
 const { selectorsOf } = require('./condition');
+const { hasLiteralPassword, MASK } = require('./password');
+const { logWarn } = require('./log');
 
 const q = (value) => JSON.stringify(value);
 
@@ -72,7 +76,9 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
       const target = isItem
         ? (primary === '' ? itemVar : `${itemVar}.locator(${q(primary)})`)
         : `${step.scope === 'detail' ? 'detailPage' : 'page'}.locator(${q(primary)})`;
-      lines.push(`${pad}${callFor(target, step.action)}`);
+      // This file gets read, shared and left lying around: no literal password in it.
+      const shown = hasLiteralPassword(step) ? { ...step.action, text: MASK } : step.action;
+      lines.push(`${pad}${callFor(target, shown)}`);
       if (list && list.length > 1) {
         lines.push(`${pad}// fallback selectors: ${list.slice(1).map(q).join(', ')}`);
       }
@@ -192,4 +198,18 @@ function emitFlow(flow) {
   ].filter((line) => line !== '').join('\n');
 }
 
-module.exports = { emitFlow, callFor };
+// Rewrites <siteDir>/flow.js from the flow.json now on disk, so a view made before an edit
+// cannot outlive it. One that cannot be rewritten is removed rather than left stale.
+function refreshFlowView(siteDir) {
+  const view = path.join(siteDir, 'flow.js');
+  try {
+    fs.writeFileSync(view, emitFlow(JSON.parse(fs.readFileSync(path.join(siteDir, 'flow.json'), 'utf8'))));
+  } catch (err) {
+    logWarn(`could not rewrite ${view}: ${err.message.split('\n')[0]}`);
+    try {
+      fs.rmSync(view, { force: true });
+    } catch { /* a read-only directory; already warned */ }
+  }
+}
+
+module.exports = { emitFlow, callFor, refreshFlowView };

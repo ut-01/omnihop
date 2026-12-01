@@ -23,7 +23,9 @@ const candidates = require('./candidates');
 const waits = require('./waits');
 const { stepKeyErrors } = require('./flow-validate');
 const { openBrowser, SAVED_PROFILE_HINT } = require('./browser');
-const { createSecretRegistry, fillWithSecrets, findSecretRefs } = require('./secrets');
+const {
+  createSecretRegistry, fillWithSecrets, findSecretRefs, SHORT_SECRET_LENGTH,
+} = require('./secrets');
 const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./policy');
 const { assertLanded, gotoAllowed } = require('./security');
 const { createChunkedWriter } = require('./output');
@@ -78,6 +80,9 @@ function newStats() {
     // runExtract / runForeach below). Rows from every nested repeat/foreach share this
     // single list - output.js turns it into CSV/JSON.
     records: [],
+    // Cells (and the rows holding them) where a secret value was replaced.
+    redactedCells: 0,
+    redactedRows: 0,
     // A row where every tagged field came back null (the header/spacer rows a raw
     // "tr" item selector tends to sweep up alongside real data - see the field
     // resolution comment in runForeach) carries no information, so it is dropped
@@ -1254,6 +1259,9 @@ async function runForeach(step, ctx) {
         } else {
           // Redacted here, before the row can reach the caller or the disk.
           const row = ctx.opts.secrets.redactDeep(iterCtx.record);
+          const hidden = Object.values(row).filter((cell) => JSON.stringify(cell)?.includes('[redacted:')).length;
+          ctx.stats.redactedCells += hidden;
+          ctx.stats.redactedRows += hidden ? 1 : 0;
           ctx.stats.records.push(row);
           ctx.stats._pending.push(row);
           ctx.stats._pendingBytes += JSON.stringify(row).length;
@@ -1264,6 +1272,17 @@ async function runForeach(step, ctx) {
   }
 
   progress?.set(step, record);
+}
+
+function warnAboutRedaction(stats, secrets) {
+  for (const name of secrets.shortNames()) {
+    logWarn(`secret ${name} is shorter than ${SHORT_SECRET_LENGTH} characters: every match of it, in any letter case, `
+      + 'is redacted, so ordinary text in rows and logs may be replaced too');
+  }
+  if (stats.redactedCells) {
+    logWarn(`${stats.redactedCells} cell(s) in ${stats.redactedRows} row(s) held a secret value and were `
+      + 'replaced with [redacted:NAME]');
+  }
 }
 
 // Ends the whole run, from however deep in the loops: too many failures in a row, a
@@ -1475,6 +1494,7 @@ async function runFlow(flow, options = {}) {
     stats.aborted ??= err.message;
   } finally {
     if (savedProfile && (threw || stats.aborted || stats.errors.length)) logWarn(SAVED_PROFILE_HINT);
+    warnAboutRedaction(stats, opts.secrets);
     // Whatever never crossed a page boundary or hit the byte threshold still needs to
     // reach disk - including on an aborted run, so a kill mid-way through loses only
     // the current in-flight chunk rather than every row scraped so far.

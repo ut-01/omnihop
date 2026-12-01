@@ -363,7 +363,8 @@ every run regardless.
 
 ## Per-site layout
 
-`sites/<id>/`: `flow.json` (authoritative, hand-editable), `flow.js` (debug view),
+`sites/<id>/`: `flow.json` (authoritative, hand-editable), `flow.js` (debug view, rewritten
+by `verify`/`play`; literal passwords masked, see `src/password.js`),
 `last-recording.actions.json` (raw forensics), `fingerprint.json` + `history.jsonl` (drift),
 `failures/` (screenshot + HTML at the moment a step failed). `sites/_template/` is docs
 only and is skipped by `list`. Browser profiles live outside it, in
@@ -382,9 +383,10 @@ records should require it, or a helper that does.
   It is verified against `playwright-core@1.62.1` (line references are in the comments at
   the top of [src/record.js](src/record.js)). Re-verify recording end-to-end after any
   Playwright bump.
-- `record.js` passes `url` to `buildFlow()`, which destructures `startUrl` — so
-  `flow.startUrl` is actually recovered from the first recorded `navigate` action. Works,
-  but don't assume the parameter is wired.
+- `flow.startUrl` is the `--url` given to `record`, not the URL a redirect ended on; the
+  recorder's first `navigate` action is therefore dropped.
+- `record` only warns (`src/saved-profile.js`) about steps a saved login would break; it
+  never marks them `optional`, since a skipped login step would be a warning, not a failure.
 - Keyboard `f`/`r` do nothing useful: Playwright records the keystroke as a real `press`
   step. `verify` flags it as an advisory but never deletes it (some sites do use single-key
   shortcuts) — delete it from `flow.json` by hand.

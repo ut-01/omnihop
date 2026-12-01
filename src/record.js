@@ -27,7 +27,8 @@ const { logInfo, logWarn, logError, EVENT } = require('./log');
 const { openBrowser, PROFILE_VERSION } = require('./browser');
 const { assertNavigationAllowed } = require('./policy');
 const { gotoAllowed } = require('./security');
-const { childLists } = require('./steps');
+const { childLists, walkSteps } = require('./steps');
+const { hasLiteralPassword } = require('./password');
 const { ensureDisplay } = require('./display');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -89,6 +90,16 @@ async function enrichCandidates(page, action) {
     }, undefined, { timeout: 700 });
   } catch {
     return [];
+  }
+}
+
+// Whether a `fill` went into a password field, asked of the live element.
+async function isPasswordField(page, action) {
+  try {
+    return await page.locator(action.selector).first()
+      .evaluate((node) => node.type === 'password', undefined, { timeout: 700 });
+  } catch {
+    return false; // gone already; password.js still judges by the selector
   }
 }
 
@@ -175,7 +186,7 @@ async function recordSite({
     });
     try {
       return await recordSession({
-        siteId, url, drive, security, context: session.context, paths, savedProfile: !!session.profileDir,
+        siteId, url, drive, security, context: session.context, paths, profileDir: session.profileDir,
       });
     } finally {
       // Also wipes the profile again when clearTracking asked for it.
@@ -188,7 +199,8 @@ async function recordSite({
   }
 }
 
-async function recordSession({ siteId, url, drive, security, context, paths, savedProfile }) {
+async function recordSession({ siteId, url, drive, security, context, paths, profileDir }) {
+  const savedProfile = !!profileDir;
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
@@ -254,8 +266,10 @@ async function recordSession({ siteId, url, drive, security, context, paths, sav
 
     if (isUpdate && actionLog.length) {
       const last = actionLog[actionLog.length - 1];
-      const fallbacks = last.action.__fallbacks;
-      last.action = fallbacks ? { ...action, __fallbacks: fallbacks } : action;
+      const { __fallbacks, __password } = last.action;
+      last.action = {
+        ...action, ...(__fallbacks && { __fallbacks }), ...(__password && { __password }),
+      };
       last.code = code;
       return;
     }
@@ -278,6 +292,12 @@ async function recordSession({ siteId, url, drive, security, context, paths, sav
       if (marker?.kind === 'R') markerState.rOpen = marker.phase === 'start';
       if (marker?.kind === 'F' && marker.phase === 'close') markerState.fOpen = false;
       return; // no point enriching our own buttons
+    }
+
+    if (action.name === 'fill') {
+      pending.push(isPasswordField(page, action).then((isPassword) => {
+        if (isPassword) entry.action.__password = true;
+      }));
     }
 
     pending.push(
@@ -328,9 +348,20 @@ async function recordSession({ siteId, url, drive, security, context, paths, sav
   process.removeListener('SIGINT', onSigint);
   await Promise.allSettled(pending);
 
-  const { flow, warnings } = buildFlow({ siteId, url, actionLog, overlayEvents });
+  const { flow, warnings } = buildFlow({ siteId, startUrl: url, actionLog, overlayEvents });
   // Lets replay use the saved profile (see browser.js).
   if (savedProfile) flow.profileVersion = PROFILE_VERSION;
+
+  walkSteps(flow.steps, (step, { where }) => {
+    if (!hasLiteralPassword(step)) return;
+    warnings.push({
+      type: 'password-in-recording',
+      message: `${where} types a password, which is now stored as plain text in flow.json and in `
+        + `${path.basename(paths.actions)} (flow.js masks it). In flow.json replace that step's "text" with `
+        + '"{{env:NAME}}", set that variable, approve it in ~/.omnihop/security.json, and delete '
+        + `${path.basename(paths.actions)} or keep it private.`,
+    });
+  });
 
   fs.writeFileSync(paths.actions, JSON.stringify({ actionLog, overlayEvents }, null, 2));
   fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
@@ -340,7 +371,7 @@ async function recordSession({ siteId, url, drive, security, context, paths, sav
   for (const warning of warnings) logWarn(`${warning.type}: ${warning.message}`);
   if (!flow.steps.length) logError('Nothing replayable was recorded.');
 
-  return { flow, warnings, paths, savedProfile };
+  return { flow, warnings, paths, savedProfile, profileDir };
 }
 
 module.exports = { recordSite, sitePaths, countSteps, enrichCandidates };
