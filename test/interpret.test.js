@@ -235,7 +235,7 @@ test('a dead primary selector falls through to the next candidate and warns', as
   });
 });
 
-test('a shrinking item list is detected instead of iterating stale indexes', async () => {
+test('acting on cards that remove themselves still reaches every card', async () => {
   await withPage(async (page) => {
     const flow = {
       siteId: 'fixture-shrink',
@@ -252,11 +252,9 @@ test('a shrinking item list is detected instead of iterating stale indexes', asy
     };
 
     const stats = await runFlow(flow, { page, ...FAST });
-
-    const reset = stats.warnings.find((w) => w.type === 'list-reset');
-    assert.ok(reset, `expected a list-reset warning, got ${JSON.stringify(stats.warnings)}`);
-    assert.match(reset.message, /list shrank from 5 to \d+/);
-    assert.ok(stats.foreachIterations < 5, 'should stop early rather than index past the end');
+    assert.deepStrictEqual(stats.errors, []);
+    assert.strictEqual(stats.foreachIterations, 5, 'every card is acted on once');
+    assert.strictEqual(await page.locator('.card').count(), 0);
   });
 });
 

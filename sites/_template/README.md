@@ -260,6 +260,9 @@ Seven step kinds, nestable:
   "parentSelectors": ["..."],        // must resolve to exactly one container
   "itemSelectors": ["..."],          // ranked; candidates are verified by counting at record time
   "expectedCount": 20,               // what was seen while recording; a mismatch warns
+  "statedCount": "ignore",           // optional: do not hold the list to a "1-20 of 90" on the page
+  "scroll": false,                   // optional: read only what is on the page without scrolling
+  "shortPages": "allow",             // optional: this site's pages differ in size
   "body": [ ... ] }
 
 { "kind": "extract",                 // only ever appears directly inside a foreach's body
@@ -360,14 +363,18 @@ default size.
   visible effect costs 20-100ms. The wait is bounded by `timeouts.settleMs` and only warns
   (`quiet-timeout`); after the first such timeout, later iterations of that step barely
   wait.
-- **Before reading a list**, until its row count and values hold still (or the count alone,
-  three times as long, for live data) and it is not blank or "Loading..." rows. A list
-  with fewer rows than `expectedCount` - or, when that is absent, than the previous page -
-  must hold for three times `quietMs`, so set `expectedCount` for lists that fill in
-  slowly. Running out of time warns (`list-unsteady`).
-- **Before reading a field**, up to 2s for blank text to fill in the first time; later
-  rows get up to 400ms (always after an action on that row, otherwise within a 2s budget
-  per field per list), so a legitimately empty column stays cheap.
+- **Before reading a list**, until nothing says it is incomplete: its row count and values
+  hold still (or the count alone, three times as long, for live data), it is not blank or
+  "Loading..." rows, it is not marked `aria-busy`, no data request is pending, and it has at
+  least as many rows as the page says it shows. A list with fewer rows than `expectedCount` -
+  or, when that is absent, than the previous page - must hold for three times `quietMs`.
+  Running out of time fails the run (`LIST_INCOMPLETE`). It is then scrolled, so rows that
+  appear only on scrolling are read too.
+- **Cells still filling in.** In a list that is only read, missing cells are waited for up to
+  `timeouts.resolveWaitMs` and blank ones up to 2s, measured from the last cell that
+  filled, so a table filling one cell at a time is waited out. In a list with actions per
+  row, a field gets up to 2s to fill in the first time; later rows get up to 400ms (always
+  after an action on that row, otherwise within a 2s budget per field per list).
 
 A render started by a bare timer, with no request and no immediate change, cannot be seen
 coming: put a `waitFor` on the step that triggers it.

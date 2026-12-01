@@ -31,8 +31,8 @@ const { assertLanded, gotoAllowed } = require('./security');
 const { watchPageEvents } = require('./browser-events');
 const { shownText, shownTexts } = require('./shown-text');
 const {
-  readsOnly, copyList, readCell, selectorsOf, snapshotNow,
-} = require('./table-read');
+  listSource, readAll, readCell, snapshotNow, selectorsOf, rowIdentity, pinRow,
+} = require('./list-reader');
 const { createChunkedWriter } = require('./output');
 const { walkSteps, inlineBranches } = require('./steps');
 const { evaluateCondition, describeCondition } = require('./condition');
@@ -1403,40 +1403,22 @@ function readCopiedRow(steps, row, iterCtx) {
   });
 }
 
-// What each row was called when the list was first read.
-function rowIdentity(snapshot, volatile) {
-  const columns = waits.identityColumns(snapshot, null, volatile);
-  const keys = waits.rowKeys(snapshot, columns);
-  const seen = new Map();
-  for (const key of keys) seen.set(key, (seen.get(key) || 0) + 1);
-  return { columns, keys, known: seen };
-}
+// Only steps that read can be answered from one capture: a click needs the live row.
+const readsOnly = (steps) => !!steps?.length
+  && steps.every((step) => step.kind === 'extract' && !step.waitFor && !step.pauseMs);
 
-// Where row `i` of the first read is now. A list with clicks per row is read one row at a
-// time, and may re-sort or lose rows meanwhile: going by position would then read one row
-// twice and another never. Returns null when the row has gone and another of the list's
-// rows stands in its place.
-async function findRow(ctx, items, i, { columns, keys, known }, fieldSteps) {
-  const wanted = keys[i];
-  // Rows that look alike cannot be told apart: they are taken by position.
-  if (!wanted || known.get(wanted) > 1) return i;
-  let current;
-  try {
-    current = await snapshotNow(items.locator, fieldSteps) ?? await waits.readList(items.locator, fieldSteps);
-  } catch {
-    return i; // mid re-render: the steps themselves will wait, or fail
-  }
-  // A field missing from some row shifts the values beside it: nothing to compare then.
-  if (columns.some((c) => current.columns[c]?.length !== current.count)) return i;
-  const now = waits.rowKeys(current, columns);
-  if (now[i] === wanted) return i;
-  const moved = now.map((key, at) => (key === wanted ? at : null)).filter((at) => at !== null);
-  if (moved.length) return moved.sort((a, b) => Math.abs(a - i) - Math.abs(b - i))[0];
-  // Past the end: the caller reports the shorter list.
-  if (i >= now.length) return i;
-  if (known.has(now[i])) return null;
-  note(ctx, 'warnings', { type: 'row-changed', message: 'this row changed after the list was first read' });
-  return i;
+// Does this step look at the current row?
+const needsRow = (step) => step.kind === 'extract' || step.scope === 'item' || !!step.condition?.relativeSelectors;
+
+// How many rows each page of a paged list gave. A list that adds to itself ("Load More")
+// has no pages to compare, and one marked "shortPages": "allow" is not compared.
+function tallyPage(step, ctx, { nested, rows, appended = false }) {
+  if (nested || !ctx.foreachProgress) return;
+  // One entry per run of the repeat that turns these pages: only its own index goes.
+  const key = ctx.path.replace(/\[\d+\](?=[^[]*$)/, '[*]');
+  if (appended || step.shortPages === 'allow' || ctx.stats.pageRows[key] === null) {
+    ctx.stats.pageRows[key] = null;
+  } else (ctx.stats.pageRows[key] ||= []).push(rows);
 }
 
 async function runForeach(step, ctx) {
@@ -1459,53 +1441,30 @@ async function runForeach(step, ctx) {
 
   // candidates.resolve() returns as soon as a candidate matches ANYTHING non-zero - the
   // right behavior for "has this list shell appeared yet", but wrong for a list that is
-  // still moving: a table that fills in the rest of its rows via a follow-up AJAX
-  // response, a "Loading..." row, or a transiently duplicated DOM (observed on a live
-  // site as a two-tick spike to 755 "tr" matches before dropping to the true 52). So a
-  // single read is never trusted.
+  // still moving. So a single look is never trusted: see list-reader.js.
   // A list inside another list's item is not one the enclosing repeat pages through.
   const nested = !!ctx.item;
   const volatile = (!nested && ctx.volatile?.get(step)) || new Set();
-  const listBudget = step.timeoutMs ?? ctx.opts.settleTimeoutMs;
-  const first = await waits.waitForSteadyList(async (isFirst) => {
-    const items = await resolveItems(ctx, { polling: !isFirst });
-    return { items, snapshot: await waits.readList(items.locator, fieldSteps) };
-  }, {
+  const source = listSource(ctx.page, (isFirst) => resolveItems(ctx, { polling: !isFirst }), fieldSteps);
+  const first = await readAll(source, {
     quietMs: ctx.opts.quietMs,
-    timeoutMs: listBudget,
+    resolveWaitMs: ctx.opts.resolveWaitMs,
+    settleTimeoutMs: ctx.opts.settleTimeoutMs,
+    timeoutMs: step.timeoutMs ?? ctx.opts.settleTimeoutMs,
     expectedCount: step.expectedCount,
     usualCount: nested ? undefined : ctx.foreachProgress?.get(step)?.snapshot.count,
     window: () => listWindow(ctx, { nested }),
     known: nested ? undefined : ctx.known?.get(step),
     observe: (before, after) => waits.observeVolatile(before, after, volatile),
+    fetching: () => ctx.activity.pendingData(ctx.page, ctx.opts.resolveWaitMs),
+    stated: !nested && step.statedCount !== 'ignore',
+    scroll: !nested && step.scroll !== false,
   });
-  if (!first.steady) {
-    note(ctx, 'warnings', {
-      type: 'list-unsteady',
-      message: `list still changing or loading after ${listBudget}ms; reading it as it is - `
-        + 'raise this step\'s "timeoutMs" or timeouts.settleMs',
-    });
+  if (first.windowed && !readsOnly(step.body)) {
+    throw Object.assign(new Error('this list keeps only the rows in view on the page, so steps other than reading '
+      + 'fields cannot be run for every row'), { code: 'LIST_INCOMPLETE' });
   }
-  // A list that is only read is copied whole, at one instant: see table-read.js.
-  const copy = first.snapshot.count && readsOnly(step.body)
-    ? await copyList(() => resolveItems(ctx, { polling: true }), step.body, {
-      atLeast: first.snapshot.count,
-      quietMs: ctx.opts.quietMs,
-      resolveWaitMs: ctx.opts.resolveWaitMs,
-      settleTimeoutMs: ctx.opts.settleTimeoutMs,
-    })
-    : null;
-  if (copy?.shrank) {
-    note(ctx, 'warnings', {
-      type: 'list-shrank',
-      message: `list went from ${first.snapshot.count} to ${copy.rows.length} item(s) while being read`,
-    });
-  }
-  if (copy) first.snapshot = copy.snapshot;
   const total = first.snapshot.count;
-  const pageRows = !nested && ctx.foreachProgress
-    ? (ctx.stats.pageRows[ctx.path.replace(/\[\d+\]/g, '[*]')] ||= [])
-    : null;
 
   if (step.expectedCount && total !== step.expectedCount) {
     note(ctx, 'warnings', {
@@ -1514,12 +1473,12 @@ async function runForeach(step, ctx) {
     });
   }
   if (total === 0) {
-    pageRows?.push(0);
+    tallyPage(step, ctx, { nested, rows: 0 });
     note(ctx, 'warnings', { type: 'empty-foreach', message: 'foreach matched 0 items; body will not run' });
     return;
   }
 
-  const itemSelector = copy?.selector ?? first.items.selector;
+  const itemSelector = first.selector;
   logInfo(`${ctx.path}foreach: ${total} item(s) via ${JSON.stringify(itemSelector)}`, { path: ctx.path });
 
   // Pre-seed every iteration's row with the flow's own field keys, in the order they
@@ -1550,7 +1509,7 @@ async function runForeach(step, ctx) {
       previous: first.snapshot,
       record,
       volatile,
-      read: async () => waits.readList((await resolveItems(ctx, { polling: true })).locator, fieldSteps),
+      read: () => snapshotNow(source),
     });
   }
 
@@ -1580,64 +1539,41 @@ async function runForeach(step, ctx) {
     if (!prev || todo.length > 0) ctx.noNewItems.sawNew = true;
   }
 
-  pageRows?.push(todo.length);
+  tallyPage(step, ctx, { nested, rows: todo.length, appended: resume?.resumed });
 
   const fieldState = { missing: new Map(), blank: new Map() };
-  const identity = copy ? null : rowIdentity(first.snapshot, volatile);
+  const copied = readsOnly(step.body);
+  const identity = copied ? null : rowIdentity(first.rows, source.fields, volatile);
 
   for (const i of todo) {
     const iterCtx = {
-      ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState, acted: { value: false }, applied: new Set(),
+      ...ctx, path: `${ctx.path}foreach[${i}]/`, fieldState, acted: { value: false }, applied: new Set(), pin: null,
     };
 
-    if (copy) {
+    if (copied) {
       prepareRow(iterCtx, fieldKeys);
-      readCopiedRow(step.body, copy.rows[i], iterCtx);
+      readCopiedRow(step.body, first.rows[i], iterCtx);
       ctx.stats.foreachIterations += 1;
       emitRow(ctx, iterCtx, branchKeys);
       continue;
     }
 
-    let items;
-    try {
-      items = await resolveItems(iterCtx);
-    } catch (err) {
-      redactError(iterCtx, err);
-      note(iterCtx, 'errors', { type: 'list-lost', message: `item list no longer resolves: ${err.message.split('\n')[0]}` });
-      break;
-    }
-
-    const at = await findRow(iterCtx, items, i, identity, fieldSteps);
-    if (at === null) {
-      const err = new Error('this row disappeared while the list was being read, so it was not collected');
-      err.code = 'LIST_CHANGED';
-      recordStepError(iterCtx, err);
-      await handleError(iterCtx, err, `foreach-${i}`);
-      continue;
-    }
-
-    // The classic failure: the body navigated into a detail view and coming back
-    // reset the list (losing "load more" progress, or re-rendering from page 1).
-    // Detect and say so, rather than iterating stale indexes in silence.
-    if (items.count <= at) {
-      note(iterCtx, 'warnings', {
-        type: 'list-reset',
-        message: `list shrank from ${total} to ${items.count} item(s) - a navigation in the body likely reset it; stopping this foreach at item ${i}`,
-      });
-      break;
-    }
-
-    iterCtx.item = items.locator.nth(at);
+    // The row is found by what it says, not where it was: see list-reader.js#pinRow.
+    iterCtx.pin = pinRow(source, identity, i, ctx.opts);
+    iterCtx.item = iterCtx.pin.locator;
     // Shared by reference so a step can hand the detail tab to the steps after it.
     // Per-iteration, so one item's tab can never leak into the next.
     iterCtx.detailRef = { page: null, ownTab: false };
     prepareRow(iterCtx, fieldKeys);
 
+    let reset = false;
     try {
       await runSteps(step.body, iterCtx);
       ctx.stats.foreachIterations += 1;
     } catch (err) {
       if (isFatal(err)) throw err;
+      // A step in the body navigated and came back to a list that started over.
+      reset = err.code === 'LIST_RESET';
       recordStepError(iterCtx, err);
       await handleError(iterCtx, err, `foreach-${i}`);
     } finally {
@@ -1648,6 +1584,7 @@ async function runForeach(step, ctx) {
       }
       emitRow(ctx, iterCtx, branchKeys);
     }
+    if (reset) break;
   }
 
   progress?.set(step, record);
@@ -1713,6 +1650,9 @@ async function runSteps(steps, ctx) {
     const stepCtx = { ...ctx, path: `${ctx.path}${i}:` };
     const { waitFor } = step;
     try {
+      if (ctx.pin && needsRow(step) && (await ctx.pin()).changed) {
+        note(stepCtx, 'warnings', { type: 'row-changed', message: 'this row changed after the list was first read' });
+      }
       // "changed" needs the before-value, so it is read ahead of the step.
       const before = waitFor?.state === 'changed'
         ? await waits.elementText(pageAfter(step, stepCtx), waitFor.selector)

@@ -274,17 +274,25 @@ don't "simplify" them away):
 - Action targets need `requireVisible` + `preferUnique`. An attached-but-hidden match is
   what turns into a 30-second actionability timeout; an ambiguous one silently clicks the
   wrong row.
-- `foreach` re-resolves parent *and* items every iteration; nothing is cached, because any
-  navigation in the body detaches the handles and can even change which candidate wins.
-- A `foreach` whose steps only extract is copied in one page-side call (`table-read.js`) and
-  processed from the copy; per-cell reads of a live table lost rows and mixed their values.
-  It falls back to row-by-row reading for selectors `querySelectorAll` cannot take and for
-  shadow roots. Its candidate choice must stay the same as `candidates.resolve()`'s `forRead`.
-  Other lists re-find each row by identity (`findRow`) before acting on it.
-- `quality.js#checkPageSizes` fails a short non-final page. A list approved with differing page
-  sizes stores `full: null`, which is sticky.
-- `foreach` breaks out with a `list-reset` warning when the list shrinks below the current
-  index, instead of iterating indexes that no longer exist.
+- Items are re-resolved on every look; nothing is cached, because any navigation in the body
+  detaches the handles and can even change which candidate wins.
+- `list-reader.js` is the only reader of lists: **every row or an error** (`LIST_INCOMPLETE`,
+  `LIST_CHANGED`, `LIST_RESET`). Never turn one of these into a warning.
+  - One look is one page-side capture of all rows and fields. CSS candidates are prefixed
+    with `:scope` (Playwright's meaning). Candidates only Playwright understands are looked up
+    first and only when a row needs them; a look whose elements went stale is thrown away.
+  - `readList` is done only when nothing says otherwise (placeholder, `aria-busy`,
+    `tracker.pendingData`, a stated "1-50 of 200"). Waiting for late cells is measured from
+    the last cell that filled, not from the start.
+  - `readAll` then scrolls. Rows that were dropped while others appeared mean a windowed
+    list: windows are merged only where each overlaps the previous one.
+  - A list with clicks is read one row at a time through `pinRow`: the element is marked, its
+    identity checked before every item step, and re-found by key. Position is used only for
+    rows that look alike, never one already taken.
+  - Its candidate choice must stay the same as `candidates.resolve()`'s `forRead`.
+- `quality.js#checkPageSizes` fails a short non-final page, judged within one run only and
+  per run of the paging repeat; appended ("Load More") lists are not compared. Do not add
+  checks that need an earlier run or `accept` to be right.
 - `opensDetail` prefers reading the link's `href` and opening a **new tab**, so the list
   page is never navigated and "load more" progress is not lost. `returnsToList` then means
   "close the tab". Non-link targets (JS route pushes) fall back to same-tab clicking.
@@ -301,9 +309,9 @@ don't "simplify" them away):
   columns that change without a page turn are excluded, and values that never hold still
   never count as a turn. `settle`'s text check remains only for a repeat with no list to
   compare.
-- Lists are never read on a single look (`waits.waitForSteadyList`): placeholders, rows
-  still arriving and transient duplicate DOMs were all observed. A list shorter than
-  `expectedCount` (or than the previous page) waits longer.
+- Lists are never read on a single look: placeholders, rows still arriving and transient
+  duplicate DOMs were all observed. A list shorter than `expectedCount` (or than the
+  previous page) waits longer.
 - Quiet windows are deliberately three sizes (`quietMs` with xhr/fetch traffic,
   `DOM_QUIET_MS` without, `ITEM_QUIET_MS` inside one item); one size everywhere made a
   100-row list take a minute. The advance click skips its own quiet wait because the

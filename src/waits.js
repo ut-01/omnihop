@@ -9,7 +9,7 @@
 // Quiet windows come in three sizes. A page with xhr/fetch traffic gets the configured
 // quietMs. A change with no request behind it is usually finished the moment it is seen,
 // so it gets DOM_QUIET_MS; inside a single list item, ITEM_QUIET_MS.
-const { shownText, shownTexts } = require('./shown-text');
+const { shownText } = require('./shown-text');
 const { sleep } = require('./log');
 const { ACTIVITY_GRACE_MS, DOM_QUIET_MS, ITEM_QUIET_MS } = require('./constants');
 
@@ -23,6 +23,10 @@ const pollInterval = (windowMs) => Math.min(200, Math.max(20, Math.floor(windowM
 
 // --- request activity ---------------------------------------------------------
 
+const requestKey = (url) => url.split(/[?#]/)[0];
+// A request made this often since the last action is polling, not the list loading.
+const POLLING_AFTER = 3;
+
 // Counts requests per page. Listeners go on lazily, before the first action on a page,
 // and come off again in dispose() - runFlow may be driving a caller-owned page.
 function createActivityTracker() {
@@ -32,13 +36,15 @@ function createActivityTracker() {
     let state = pages.get(page);
     if (state) return state;
     // `data` counts xhr/fetch only; `dataAtMark` is its value at the last action.
-    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map(), crashed: false };
+    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map(), crashed: false, repeats: new Map(), background: new Set() };
     const onRequest = (request) => {
       const type = request.resourceType();
       if (!TRACKED_REQUESTS.has(type)) return;
       state.started += 1;
       if (type !== 'document') state.data += 1;
-      state.inflight.set(request, { at: Date.now(), data: type !== 'document' });
+      const key = requestKey(request.url());
+      state.repeats.set(key, (state.repeats.get(key) || 0) + 1);
+      state.inflight.set(request, { at: Date.now(), data: type !== 'document', key });
     };
     const onDone = (request) => state.inflight.delete(request);
     page.on('request', onRequest);
@@ -67,12 +73,25 @@ function createActivityTracker() {
     .some((r) => Date.now() - r.at < maxAgeMs);
   const crashed = (page) => watch(page).crashed;
 
+  // Is data still on its way? A request open longer than maxAgeMs is a long poll, and is
+  // not waited on again; nor is an address asked for over and over.
+  function pendingData(page, maxAgeMs) {
+    const state = watch(page);
+    let pending = false;
+    for (const request of state.inflight.values()) {
+      if (!request.data || state.background.has(request.key)) continue;
+      if (Date.now() - request.at >= maxAgeMs) state.background.add(request.key);
+      else if (state.repeats.get(request.key) < POLLING_AFTER) pending = true;
+    }
+    return pending;
+  }
+
   function dispose() {
     for (const state of pages.values()) state.detach();
     pages.clear();
   }
 
-  return { watch, fetching, loading, crashed, dispose };
+  return { watch, fetching, loading, crashed, pendingData, dispose };
 }
 
 // --- after an action ----------------------------------------------------------
@@ -95,6 +114,7 @@ async function markActivity(tracker, page, scope = null) {
   const state = tracker.watch(page);
   const count = await elementCount(page, scope);
   state.dataAtMark = state.data;
+  state.repeats.clear();
   return { state, scope, local: !!scope, at: Date.now(), started: state.started, count };
 }
 
@@ -143,31 +163,7 @@ async function waitForQuiet(page, mark, { quietMs, timeoutMs }) {
 }
 
 // --- lists --------------------------------------------------------------------
-
-const trimmed = shownTexts;
-
-// One round trip per column. `rows` is each item's whole text; `columns[n]` is the n-th
-// extract field's values across the list, read through whichever of its candidates
-// matches the most rows - a text-based primary selector recorded on page 1 matches
-// nothing on page 2, and rows are identified by values, not by how they were found.
-async function readList(itemsLocator, fieldSteps) {
-  const rows = await trimmed(itemsLocator);
-  const columns = [];
-  for (const step of fieldSteps) {
-    const selectors = step.relativeSelectors?.length ? step.relativeSelectors : [''];
-    let best = [];
-    for (const selector of selectors) {
-      let values = [];
-      try {
-        values = selector === '' ? rows : await trimmed(itemsLocator.locator(selector));
-      } catch { /* invalid or detached candidate: try the next */ }
-      if (values.length > best.length) best = values;
-      if (best.length >= rows.length) break;
-    }
-    columns.push(best);
-  }
-  return { count: rows.length, rows, columns };
-}
+// Lists are read by list-reader.js; what is here compares the snapshots it takes.
 
 const EMPTY_LIST = Object.freeze({ count: 0, rows: [], columns: [] });
 
@@ -177,53 +173,6 @@ function isPlaceholder({ count, rows, columns }) {
   if (!count) return false;
   if (!rows.every((text) => !text || LOADING_TEXT.test(text))) return false;
   return columns.length > 0 || rows.some(Boolean);
-}
-
-// `read` resolves the list afresh and returns { items, snapshot }. The first call is
-// allowed to throw (the list is not there at all); later ones are transient.
-//
-// Steady = not a placeholder, and either count and field values unchanged for the quiet
-// window, or the count alone unchanged for three times that (live data that never stops
-// ticking). A list SHORTER than expected - than recorded, or than the previous page when
-// nothing was recorded - is probably still filling in, so it must hold for three times
-// quietMs; one longer than recorded for twice the window.
-//
-// `known` is the snapshot a page turn has just watched hold steady: reading the same
-// thing again needs no second wait.
-async function waitForSteadyList(read, { quietMs, timeoutMs, expectedCount, usualCount, window, known, observe }) {
-  const signature = (s) => JSON.stringify([s.count, s.columns.length ? s.columns : s.rows]);
-  const deadline = Date.now() + timeoutMs;
-  let current = await read(true);
-  const short = (s) => s.count < (expectedCount || usualCount || 0);
-  if (known && !short(current.snapshot) && signature(known) === signature(current.snapshot)) {
-    return { ...current, steady: true };
-  }
-  let countSince = Date.now();
-  let contentSince = countSince;
-
-  for (;;) {
-    await sleep(pollInterval(window()));
-    let next = null;
-    try { next = await read(false); } catch { /* mid re-render */ }
-    const now = Date.now();
-    if (!next) {
-      countSince = now;
-      contentSince = now;
-    } else {
-      if (next.snapshot.count !== current.snapshot.count) countSince = now;
-      if (signature(next.snapshot) !== signature(current.snapshot)) contentSince = now;
-      observe?.(current.snapshot, next.snapshot);
-      current = next;
-      const { snapshot } = current;
-      if (!isPlaceholder(snapshot)) {
-        let need = window();
-        if (expectedCount && snapshot.count > expectedCount) need *= 2;
-        if (short(snapshot)) need = quietMs * 3;
-        if (now - contentSince >= need || now - countSince >= need * 3) return { ...current, steady: true };
-      }
-    }
-    if (now >= deadline) return { ...current, steady: false };
-  }
 }
 
 // --- row identity -------------------------------------------------------------
@@ -435,11 +384,10 @@ module.exports = {
   createActivityTracker,
   markActivity,
   waitForQuiet,
-  readList,
+  pollInterval,
   isPlaceholder,
   observeVolatile,
   resumeList,
-  waitForSteadyList,
   waitForPageTurn,
   elementText,
   waitForState,

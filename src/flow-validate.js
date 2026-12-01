@@ -35,7 +35,7 @@ const STEP_KEYS = {
   extract: [...TARGET_KEYS, 'key', 'optional'],
   assert: [...TARGET_KEYS, 'check', 'message'],
   repeat: ['times', 'untilGone', 'settle', 'body', 'allowNoopAdvance'],
-  foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'body'],
+  foreach: ['parentSelectors', 'itemSelectors', 'expectedCount', 'statedCount', 'scroll', 'shortPages', 'body'],
   if: ['scope', 'condition', 'then', 'else', 'expect'],
   call: ['scope', 'handler', 'args'],
 };

@@ -193,7 +193,7 @@ for (const mode of ['missing', 'blank']) {
 
 // Waiting the quiet window (500ms) on each of 60 rows would take over 30s; anything under
 // half that shows it is not happening, and leaves room for a busy machine.
-const PER_ROW_WAIT_LIMIT_MS = 15000;
+const PER_ROW_WAIT_LIMIT_MS = 10000;
 
 const EXPANDING = (extra = '') => spa({
   size: 60,

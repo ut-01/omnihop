@@ -392,7 +392,7 @@ Flows that only visit `http` and `https` pages and use no placeholders need no c
   stays put, such as a name.
 - A link that opens an item's own page is opened in a new tab, so the list is not lost.
   Items that change the page without a real link are clicked in the same tab; if the list
-  then comes back shorter, that loop stops with a warning.
+  then comes back shorter, the loop stops and the run fails.
 - If the next-page button is still enabled but no new rows appear, the run fails. For a
   site whose last button does nothing, add `"allowNoopAdvance": true` to the `repeat`.
   Reaching `times` with more rows available logs a `truncated` warning.
@@ -403,10 +403,25 @@ Flows that only visit `http` and `https` pages and use no placeholders need no c
 - When a step fails inside a loop, a screenshot and the page's HTML are saved in
   `sites/<id>/failures/`.
 
-A list that only collects fields is copied from the page in one step, so a table that re-sorts
-or refreshes while being read cannot lose rows or mix up their values. A list with clicks for
-each item is read one item at a time; each is found again by its text if it moved, and the run
-fails (`LIST_CHANGED`) if it disappeared.
+### Every row, or a failed run
+
+A list is read when it is complete: no loading placeholder or "busy" marker, no data still
+being fetched, its row count holding still, and at least as many rows as the page says it
+shows ("Showing 1-50 of 200"). If that does not happen in time, the run fails
+(`LIST_INCOMPLETE`) with the reason, and the previous good output is kept.
+
+- Rows that appear only when you scroll are scrolled to and read. This includes lists that
+  keep just the visible rows on the page, as long as they are only read, not clicked.
+- A list that only collects fields is captured in one step, so a table that re-sorts while
+  being read cannot lose rows or mix up their values. With clicks for each item, each item
+  is found again by its text before every step; if it is gone, the run fails.
+- A paginated list with one page shorter than the other full pages fails (`short-page`).
+
+If one of these checks does not suit a site, switch it off on that `foreach` in
+`flow.json`: `"statedCount": "ignore"`, `"scroll": false` or `"shortPages": "allow"`.
+
+**What cannot be detected:** rows a page adds later by a timer alone, with nothing being
+fetched, no stated count and no "busy" marker. Lists that scroll sideways are not scrolled.
 
 A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
 up to three times, with a `page-retry` warning.
@@ -451,11 +466,6 @@ failing until fixed. Every run is also logged in `history.jsonl`.
 Pages and branches are compared only between runs with the same `--times`. The previous good
 output is kept. If the new result is correct, run `omnihop accept --id=<id>` to approve it as
 the new baseline.
-
-A page of a paginated list that has fewer rows than the other full pages, or than full pages
-had in earlier runs, fails the run (`short-page`); the last page is not judged. If the site
-really changed, or the list's pages naturally differ, run `accept` once: a list approved with
-differing page sizes is not judged by page again.
 
 ## Exit codes
 

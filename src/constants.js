@@ -61,7 +61,14 @@ const MAX_RUN_MS = 60 * 60 * 1000;
 // How long to wait before loading a page again after a transient failure.
 const LOAD_RETRY_DELAY_MS = 2000;
 
+// How many times a list that loads more rows on scrolling is scrolled before giving up.
+const MAX_SCROLLS = 200;
+// Put on a row while its steps run, to find that same element again.
+const ROW_MARK = 'data-omnihop-row';
+
 module.exports = {
+  MAX_SCROLLS,
+  ROW_MARK,
   LOAD_RETRY_DELAY_MS,
   MAX_RUN_MS,
   MARKER_PREFIX,

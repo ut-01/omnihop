@@ -301,8 +301,8 @@ test('an item that disappears is an error for an item condition, never false', a
   }, { page, ...FAST, settleTimeoutMs: 400 });
   await page.close();
   assert.deepStrictEqual(branchOf(stats), []);
-  assert.strictEqual(stats.errors[0].type, 'CONDITION_FAILED');
-  assert.match(stats.errors[0].message, /no longer on the page/);
+  // The row is looked for before the condition is asked about it.
+  assert.match(stats.errors[0].type, /^LIST_(CHANGED|RESET)$/);
 });
 
 test('detail-scoped conditions read the detail tab', async () => {
