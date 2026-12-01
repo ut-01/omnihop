@@ -21,7 +21,9 @@ const candidates = require('./candidates');
 const waits = require('./waits');
 const { stepKeyErrors } = require('./flow-validate');
 const { openBrowser, SAVED_PROFILE_HINT } = require('./browser');
-const { resolveSecrets } = require('./secrets');
+const { createSecretRegistry, fillWithSecrets, findSecretRefs } = require('./secrets');
+const { PolicyError, assertNoFlowSecurity, classifyDetailHref } = require('./policy');
+const { assertLanded, gotoAllowed } = require('./security');
 const { createChunkedWriter } = require('./output');
 const { sleep, randomDelay, logInfo, logWarn, logError, EVENT } = require('./log');
 const {
@@ -125,7 +127,9 @@ function maybeFlushChunk(stats, opts, { force = false } = {}) {
 // Applies one action to an already-resolved locator. Field names come straight from
 // Playwright's api-mode action objects, confirmed by dumping them in the Phase 1
 // spike: click{clickCount,button}, fill{text}, press{key}, select{options}.
-async function applyAction(locator, action, env = process.env, options = {}) {
+// `secrets` is { env, security, registry }: what a fill with a {{env:NAME}} placeholder
+// needs (see secrets.js). Without an approval in `security` it is refused.
+async function applyAction(locator, action, secrets = {}, options = {}) {
   switch (action.name) {
     case 'click':
       if (action.clickCount === 2) return locator.dblclick(options);
@@ -137,9 +141,9 @@ async function applyAction(locator, action, env = process.env, options = {}) {
       return locator.uncheck(options);
     case 'fill':
       // Resolves any `{{env:NAME}}` placeholder a recorded password was hand-edited
-      // into (see secrets.js) - a literal value with no placeholder in it passes
-      // through untouched.
-      return locator.fill(resolveSecrets(action.text ?? '', env), options);
+      // into (see secrets.js), after checking it may be typed into this page and field.
+      // A literal value with no placeholder in it passes through untouched.
+      return fillWithSecrets(locator, action.text ?? '', { ...secrets, ...options });
     case 'press':
       return locator.press(action.key ?? '', options);
     case 'select':
@@ -207,12 +211,25 @@ const BUCKET_EVENT = {
   warnings: EVENT.STEP_WARNING,
 };
 
-function note(ctx, bucket, entry) {
-  ctx.stats[bucket].push({ path: ctx.path, ...entry });
+// Removes every secret this run has typed from an error, in place. Call it before the
+// message is read, cut or wrapped: a multi-line value cut first would no longer match.
+// Its `code` is ours, not page content, and decides the exit code: it is kept as it was.
+function redactError(ctx, err) {
+  const code = err?.code;
+  ctx.opts.secrets.redactError(err);
+  if (code !== undefined) err.code = code;
+  return err;
+}
+
+function note(ctx, bucket, rawEntry) {
+  // `path` and `type` are likewise ours: a short secret must not rewrite them.
+  const { path: stepPath = ctx.path, type, ...detail } = rawEntry;
+  const entry = { path: stepPath, ...(type !== undefined && { type }), ...ctx.opts.secrets.redactDeep(detail) };
+  ctx.stats[bucket].push(entry);
   const message = entry.message || entry.reason || entry.type;
-  const meta = { event: BUCKET_EVENT[bucket] || EVENT.GENERIC, path: ctx.path };
-  if (bucket === 'errors') logError(`${ctx.path}: ${message}`, meta);
-  else logWarn(`${ctx.path}: ${message}`, meta);
+  const meta = { event: BUCKET_EVENT[bucket] || EVENT.GENERIC, path: entry.path };
+  if (bucket === 'errors') logError(`${entry.path}: ${message}`, meta);
+  else logWarn(`${entry.path}: ${message}`, meta);
 }
 
 function onFallbackFor(ctx) {
@@ -235,9 +252,16 @@ function onFallbackFor(ctx) {
   };
 }
 
+// Why a failure leaves no screenshot or HTML behind, or null when it may.
+function artifactsWithheld(ctx) {
+  if (!ctx.opts.artifactsDir || ctx.opts.secrets.canCaptureArtifacts()) return null;
+  return 'failure screenshot/HTML not saved: this run typed a {{env:...}} secret, or replays a flow that '
+    + 'uses one with a saved profile, so the page may show it';
+}
+
 async function saveFailureArtifacts(ctx, label) {
   const dir = ctx.opts.artifactsDir;
-  if (!dir) return null;
+  if (!dir || !ctx.opts.secrets.canCaptureArtifacts()) return null;
   try {
     fs.mkdirSync(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -356,7 +380,9 @@ async function runAction(step, ctx) {
       if (ctx.page.url() === action.url) return;
       const mark = await waits.markActivity(ctx.activity, ctx.page);
       try {
-        await ctx.page.goto(action.url, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
+        await gotoAllowed(ctx.page, action.url, {
+          security: ctx.opts.security, fromUrl: ctx.page.url(), waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
+        });
       } catch (err) {
         throw explainNavigation(err, step, 'navigate', action.url);
       }
@@ -439,17 +465,32 @@ async function runAction(step, ctx) {
   // expand or route push), which is the old same-tab behaviour.
   if (step.opensDetail && ctx.detailRef) {
     const href = await locator.evaluate((el) => el.href || null).catch(() => null);
-    if (href) {
+    // Anything that is not a navigable href (none, javascript:) is clicked in place; any
+    // other URL the policy refuses throws here, before a tab is opened.
+    const { security } = ctx.opts;
+    const link = classifyDetailHref(href, { security, fromUrl: actingPage.url() });
+    if (link.action === 'open') {
       const tab = await ctx.page.context().newPage();
       const mark = await waits.markActivity(ctx.activity, tab);
+      let loaded = false;
       try {
-        await tab.goto(href, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
+        await tab.goto(link.url, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
+        loaded = true;
       } catch (err) {
         // Anything but a timeout (a download, an aborted redirect) is left to the steps
         // that read the tab.
         if (err.name === 'TimeoutError') {
           await tab.close().catch(() => {});
-          throw explainNavigation(err, step, 'open-detail-tab', href);
+          throw explainNavigation(err, step, 'open-detail-tab', link.url);
+        }
+      }
+      // Where a redirect ended. A failed load leaves nothing worth judging.
+      if (loaded) {
+        try {
+          assertLanded(tab.url(), { security, fromUrl: link.url });
+        } catch (err) {
+          await tab.close().catch(() => {});
+          throw err;
         }
       }
       ctx.detailRef.page = tab;
@@ -472,7 +513,8 @@ async function runAction(step, ctx) {
   try {
     // Playwright reads timeout 0 as "no timeout", the opposite of what a step means by it.
     const actionOptions = step.timeoutMs === undefined ? {} : { timeout: Math.max(1, step.timeoutMs) };
-    await applyAction(locator, action, ctx.opts.env, actionOptions);
+    const { env, security, secrets: registry } = ctx.opts;
+    await applyAction(locator, action, { env, security, registry }, actionOptions);
   } catch (err) {
     if (err.name === 'TimeoutError') {
       const waited = step.timeoutMs ?? PLAYWRIGHT_ACTION_TIMEOUT_MS;
@@ -591,6 +633,7 @@ async function runExtract(step, ctx) {
     ctx.stats.actions += 1;
     ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, selector, candidateIndex, status: 'ok' });
   } catch (err) {
+    redactError(ctx, err);
     if (err.code === 'SELECTOR_UNRESOLVED') {
       const record = missing.get(step);
       fieldWaited(missing, step, ctx, { found: false, spentMs: record ? Math.min(LATER_FIELD_WAIT_MS, record.budget) : 0 });
@@ -642,6 +685,10 @@ async function runAssert(step, ctx) {
   const scope = isItemScoped ? ctx.item : (scopeName === 'detail' ? detailPage : ctx.page);
   const actingPage = scopeName === 'detail' ? detailPage : ctx.page;
   const selectors = isItemScoped ? step.relativeSelectors : step.selectors;
+
+  const report = (passed, message) => ctx.opts.onAssert?.({
+    path: ctx.path, passed, checkType: check.type, scope: scopeName, message: ctx.opts.secrets.redactDeep(message),
+  });
 
   // Wrapped so every failure - from any check.type branch below - reaches exactly one
   // place that reports the outcome (ctx.opts.onAssert, the in-process hook a library
@@ -695,6 +742,7 @@ async function runAssert(step, ctx) {
       try {
         ({ locator } = await resolveTarget(ctx, step, scope, selectors, { what: label }));
       } catch (err) {
+        redactError(ctx, err);
         // Folded into ASSERT_FAILED rather than left as SELECTOR_UNRESOLVED - an assert's
         // own target not resolving IS the assertion failing ("expect this to be there"),
         // not a separate "an action's target vanished" signal.
@@ -716,9 +764,10 @@ async function runAssert(step, ctx) {
       throw new Error(`unsupported assert check type ${JSON.stringify(check.type)}`);
     }
   } catch (err) {
+    redactError(ctx, err);
     if (err.code === 'ASSERT_FAILED') {
       logWarn(`${ctx.path}: ${err.message}`, { event: EVENT.ASSERT_FAILED, path: ctx.path, checkType: check.type });
-      ctx.opts.onAssert?.({ path: ctx.path, passed: false, checkType: check.type, scope: scopeName, message: err.message });
+      report(false, err.message);
     }
     throw err;
   }
@@ -728,7 +777,7 @@ async function runAssert(step, ctx) {
   ctx.stats.actions += 1;
   ctx.stats.steps.push({ path: ctx.path, kind: 'assert', status: 'ok' });
   logInfo(`${ctx.path}: ${label} passed`, { event: EVENT.ASSERT_PASSED, path: ctx.path, checkType: check.type });
-  ctx.opts.onAssert?.({ path: ctx.path, passed: true, checkType: check.type, scope: scopeName, message: label });
+  report(true, label);
 }
 
 async function runRepeat(step, ctx) {
@@ -797,7 +846,7 @@ async function runRepeat(step, ctx) {
     try {
       await runSteps(step.body, iterCtx);
     } catch (err) {
-      if (err.fatal) throw err;
+      if (isFatal(err)) throw err;
       recordStepError(iterCtx, err);
       await handleError(iterCtx, err, `repeat-${i}`);
     }
@@ -1028,6 +1077,7 @@ async function runForeach(step, ctx) {
     try {
       items = await resolveItems(iterCtx);
     } catch (err) {
+      redactError(iterCtx, err);
       note(iterCtx, 'errors', { type: 'list-lost', message: `item list no longer resolves: ${err.message.split('\n')[0]}` });
       break;
     }
@@ -1057,7 +1107,7 @@ async function runForeach(step, ctx) {
       await runSteps(step.body, iterCtx);
       ctx.stats.foreachIterations += 1;
     } catch (err) {
-      if (err.fatal) throw err;
+      if (isFatal(err)) throw err;
       recordStepError(iterCtx, err);
       await handleError(iterCtx, err, `foreach-${i}`);
     } finally {
@@ -1076,9 +1126,11 @@ async function runForeach(step, ctx) {
         if (isEmptyRecord(iterCtx.record)) {
           ctx.stats.emptyRecordsSkipped += 1;
         } else {
-          ctx.stats.records.push(iterCtx.record);
-          ctx.stats._pending.push(iterCtx.record);
-          ctx.stats._pendingBytes += JSON.stringify(iterCtx.record).length;
+          // Redacted here, before the row can reach the caller or the disk.
+          const row = ctx.opts.secrets.redactDeep(iterCtx.record);
+          ctx.stats.records.push(row);
+          ctx.stats._pending.push(row);
+          ctx.stats._pendingBytes += JSON.stringify(row).length;
           maybeFlushChunk(ctx.stats, ctx.opts);
         }
       }
@@ -1088,16 +1140,24 @@ async function runForeach(step, ctx) {
   progress?.set(step, record);
 }
 
+// Ends the whole run, from however deep in the loops: too many failures in a row, or
+// something the security policy refuses - which no later step may be allowed to ignore.
+const isFatal = (err) => err.fatal || err instanceof PolicyError;
+
 function recordStepError(ctx, err) {
+  redactError(ctx, err);
   ctx.stats.steps.push({ path: err.stepPath ?? ctx.path, kind: 'error', status: 'failed', message: err.message.split('\n')[0] });
 }
 
 async function handleError(ctx, err, label) {
+  redactError(ctx, err);
   ctx.stats.consecutiveErrors += 1;
+  const withheld = artifactsWithheld(ctx);
   const artifacts = await saveFailureArtifacts(ctx, label);
+  const saved = artifacts ? ` (artifacts: ${artifacts}.png/.html)` : '';
   note({ ...ctx, path: err.stepPath ?? ctx.path }, 'errors', {
     type: err.code || 'step-failed',
-    message: `${err.message.split('\n')[0]}${artifacts ? ` (artifacts: ${artifacts}.png/.html)` : ''}`,
+    message: `${err.message.split('\n')[0]}${withheld ? ` (${withheld})` : saved}`,
   });
   if (ctx.stats.consecutiveErrors >= ctx.opts.maxConsecutiveErrors) {
     const fatal = new Error(`${ctx.stats.consecutiveErrors} consecutive step failures - aborting the run`);
@@ -1136,6 +1196,7 @@ async function runSteps(steps, ctx) {
         if (step.pauseMs) await sleep(step.pauseMs);
       }
     } catch (err) {
+      redactError(ctx, err);
       // The innermost step that raised it names the error.
       if (!err.fatal) err.stepPath ??= stepCtx.path;
       throw err;
@@ -1149,6 +1210,7 @@ async function runSteps(steps, ctx) {
 // `options.page` lets a caller (tests, and record.js's self-verify pass) drive an
 // existing page instead of having a browser launched and torn down here.
 async function runFlow(flow, options = {}) {
+  assertNoFlowSecurity(flow);
   const keyErrors = stepKeyErrors(flow.steps);
   if (keyErrors.length) throw malformed(`flow.json has invalid step keys:\n  ${keyErrors.join('\n  ')}`);
 
@@ -1170,6 +1232,11 @@ async function runFlow(flow, options = {}) {
     // this unset and gets the real environment, which is what a fill step's
     // {{env:NAME}} placeholder (see secrets.js) resolves against.
     env: options.env ?? process.env,
+    // The approvals (policy.js). Absent means deny: no file: pages, no secrets. This
+    // function reads no policy file - the caller loads it (security.js).
+    security: options.security,
+    // Every secret this run types, so it can be removed from whatever the run writes.
+    secrets: createSecretRegistry(),
     // Only set up when the caller (cli.js, for the default non-append output mode -
     // see writeConfiguredOutput) hands over where to stream rows as they're produced.
     // Left null for every other caller (tests, record.js's self-verify, append-mode
@@ -1220,9 +1287,19 @@ async function runFlow(flow, options = {}) {
   const savedProfile = options.savedProfile ?? !!session?.profileDir;
   let threw = false;
 
+  // A saved profile may bring back a page that still shows a secret typed by an earlier
+  // run, so such a run treats the flow's secrets as used from the start.
+  if (savedProfile) {
+    for (const name of findSecretRefs(flow.steps)) {
+      if (Object.prototype.hasOwnProperty.call(opts.env, name)) opts.secrets.add(name, opts.env[name]);
+    }
+  }
+
   try {
     activity.watch(page);
-    if (flow.startUrl) await page.goto(flow.startUrl, { waitUntil: 'domcontentloaded' });
+    if (flow.startUrl) {
+      await gotoAllowed(page, flow.startUrl, { security: opts.security, startUrl: true, waitUntil: 'domcontentloaded' });
+    }
     const ctx = { page, item: null, stats, opts, activity, path: '' };
     try {
       await runSteps(flow.steps, ctx);
@@ -1232,6 +1309,7 @@ async function runFlow(flow, options = {}) {
       // a malformed flow, and a list that matched nothing (post-run.js reports that as
       // its own data failure).
       const emptyList = err.code === 'SELECTOR_UNRESOLVED' && err.what === 'foreach items';
+      if (err instanceof PolicyError) throw err;
       if (!err.fatal && (!err.stepPath || err.malformed || emptyList)) throw err;
       if (!err.fatal) {
         stats.aborted = `step ${err.stepPath} failed [${err.code || 'step-failed'}] outside any loop`;
@@ -1242,9 +1320,12 @@ async function runFlow(flow, options = {}) {
       }
     }
   } catch (err) {
+    redactError({ opts }, err);
+    const refused = err instanceof PolicyError;
+    if (refused && err.stepPath) err.message = `step ${err.stepPath} ${err.message}`;
     // handleError() above can itself reach the consecutive-failure limit.
-    threw = !err.fatal;
-    if (!err.fatal) throw err;
+    threw = !err.fatal && !refused;
+    if (refused || !err.fatal) throw err;
     stats.aborted ??= err.message;
   } finally {
     if (savedProfile && (threw || stats.aborted || stats.errors.length)) logWarn(SAVED_PROFILE_HINT);

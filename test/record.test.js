@@ -3,6 +3,7 @@
 //
 // Recording is the part of this system that is hardest to trust, because normally it
 // needs a person clicking things. recordSite()'s `drive` seam removes that excuse.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -124,6 +125,7 @@ test('the recorded flow replays and verifies clean', async () => {
   assert.ok(recorded, 'depends on the recording test above');
 
   const { ok, reasons, stats } = await verifyFlow(recorded, {
+    security,
     headless: true,
     minDelayMs: 0,
     maxDelayMs: 0,
@@ -149,7 +151,7 @@ test('replay never navigates the list page away from the listing', async () => {
       if (frame === page.mainFrame()) listVisited.push(frame.url());
     });
 
-    const stats = await runFlow(recorded, { page, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
+    const stats = await runFlow(recorded, { page, security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
 
     assert.strictEqual(stats.foreachIterations, 15);
     assert.deepStrictEqual(stats.errors, []);

@@ -1,5 +1,5 @@
 // cli-ergonomics.test.js - tests for CLI usability features like init, --sites-dir
-require('./helpers/temp-home');
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -187,6 +187,7 @@ test('recordSite() honors an explicit sitesDir, not just verify/play/list', asyn
   try {
     const { paths } = await recordSite({
       siteId,
+      security: { allowFileUrls: true },
       url: pathToFileURL(path.join(__dirname, 'fixtures', 'paged', 'page1.html')).href,
       headless: true,
       viewport: { width: 1280, height: 900 },

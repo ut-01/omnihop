@@ -14,7 +14,7 @@
 // structured-reports.test.js's "skipping the loop-advance action - no element matches"),
 // not an error, so that path can never exercise exit code 11. A plain non-advance action
 // step is what actually throws it.
-require('./helpers/temp-home');
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

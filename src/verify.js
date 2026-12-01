@@ -135,6 +135,9 @@ async function verifyFlow(flow, options = {}) {
     chunkBytesLimit: options.chunkBytesLimit,
     // Also pass-through only - see runFlow's own comment on onAssert.
     onAssert: options.onAssert,
+    // The approvals (policy.js); absent means deny.
+    security: options.security,
+    env: options.env,
   });
 
   // Only the data checks that need no history: verify never reads or writes the baseline.

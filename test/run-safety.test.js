@@ -1,5 +1,6 @@
 // Ways a run could destroy or silently replace good data: overlapping runs, stale approval,
 // broken baseline files, smoke runs, thrown runs, symlinked and device outputs.
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

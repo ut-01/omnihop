@@ -29,6 +29,7 @@ const { setLogFormat, setLogSiteId } = require('./src/log');
 const { ensureDisplay } = require('./src/display');
 const { withBrowser, makeSnapshot, selfVerifyLaunch } = require('./src/browser');
 const { loadConfig, resolveSitesDir } = require('./src/config');
+const { resolveSecurity, assertPreflight } = require('./src/security');
 
 const REPO_ROOT = __dirname;
 
@@ -129,12 +130,12 @@ function runFlowOptionsFrom(config) {
 // equivalent" probe. Mirrors cli.js's resolveRequiresHeaded, minus the narration
 // (logInfo) - a library caller gets the result on `flow.requiresHeaded` and, from
 // record()/verify(), on the returned object; it does not need it printed for it.
-async function resolveRequiresHeaded(flow, options, config) {
+async function resolveRequiresHeaded(flow, options, config, security) {
   if (options.requiresHeaded !== undefined) {
     flow.requiresHeaded = options.requiresHeaded;
     return { requiresHeaded: options.requiresHeaded, reason: 'set explicitly via options.requiresHeaded' };
   }
-  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs });
+  const probe = await probeRequiresHeaded(flow.startUrl, { timeoutMs: config?.timeouts?.probeMs, security });
   flow.requiresHeaded = probe.requiresHeaded;
   return probe;
 }
@@ -174,6 +175,8 @@ async function record(options = {}) {
   setLogFormat(config.log.format);
   setLogSiteId(siteId);
   const resolvedSitesDir = resolveSitesDir(config);
+  // options.security or options.securityFile, else ~/.omnihop/security.json.
+  const security = resolveSecurity(options);
 
   // Recording is always headed by design (CLAUDE.md) - the R/F buttons need a real
   // window - and the self-verify replay below defaults headed too, so one Xvfb instance
@@ -198,6 +201,7 @@ async function record(options = {}) {
       screen: config.display.screen,
       browser: config.browser,
       sitesDir: resolvedSitesDir,
+      security,
     });
     resetBaseline({ siteId, siteDir: paths.dir });
 
@@ -205,12 +209,23 @@ async function record(options = {}) {
       return { flow, paths, warnings, verified: false, verify: null, emittedPath: null };
     }
 
-    await resolveRequiresHeaded(flow, options, config);
+    const emittedPath = path.join(paths.dir, 'flow.js');
+    try {
+      assertPreflight(flow, { security });
+    } catch (err) {
+      // The recording is kept, marked as never having passed.
+      flow.verified = false;
+      fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
+      fs.writeFileSync(emittedPath, emitFlow(flow));
+      throw err;
+    }
+    await resolveRequiresHeaded(flow, options, config, security);
 
     const verifyResult = await verifyFlow(flow, {
       headless: options.headless ?? false,
       artifactsDir: paths.failures,
       quality: config.quality,
+      security,
       ...runFlowOptionsFrom(config),
       ...selfVerifyLaunch({ siteId, savedProfile, snapshotDir: snapshot.dir }),
     });
@@ -220,7 +235,6 @@ async function record(options = {}) {
     flow.verified = verifyResult.ok;
     fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
 
-    const emittedPath = path.join(paths.dir, 'flow.js');
     fs.writeFileSync(emittedPath, emitFlow(flow));
 
     return { flow, paths, warnings, verified: verifyResult.ok, verify: verifyResult, emittedPath };
@@ -253,9 +267,12 @@ async function verify(options = {}) {
   const configWithFlow = loadConfig({ cwd: process.cwd(), flow, cliOverrides: configOverridesFrom(options) });
   setLogFormat(configWithFlow.log.format);
 
+  const security = resolveSecurity(options);
+  assertPreflight(flow, { security });
+
   // Resolved and persisted BEFORE any `times` override below - a one-off smoke-run
   // convenience must never leak into the saved flow.json.
-  await resolveRequiresHeaded(flow, options, configWithFlow);
+  await resolveRequiresHeaded(flow, options, configWithFlow, security);
   const paths = sitePathsFor(siteId, resolvedSitesDir);
   fs.writeFileSync(paths.flow, JSON.stringify(flow, null, 2));
 
@@ -272,6 +289,7 @@ async function verify(options = {}) {
       headless: verifyHeadless,
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
+      security,
       quality: configWithFlow.quality,
       siteId,
       userDataDir: options.userDataDir,
@@ -304,6 +322,8 @@ async function play(options = {}) {
   const flow = readFlowFile(resolvedSitesDir, siteId);
   const configWithFlow = loadConfig({ cwd: process.cwd(), flow, cliOverrides: configOverridesFrom(options) });
   setLogFormat(configWithFlow.log.format);
+  const security = resolveSecurity(options);
+  assertPreflight(flow, { security });
 
   if (options.times !== undefined) overrideTimes(flow.steps, options.times);
 
@@ -329,6 +349,7 @@ async function play(options = {}) {
       savedProfile: !!profileDir,
       artifactsDir: paths.failures,
       onAssert: options.onAssert,
+      security,
       ...runFlowOptionsFrom(configWithFlow),
       ...output.runOptions,
     });

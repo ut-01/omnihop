@@ -6,7 +6,8 @@
 // (execSync) for the play/verify runs under test - the thing that matters here is
 // exactly what a cron job or cloud agent would see on stdout and on disk, so going
 // through cli.js's real argv path (not calling its internals directly) is deliberate.
-require('./helpers/temp-home');
+const { security, allowFileUrls } = require('./helpers/file-policy');
+allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -23,6 +24,7 @@ const fixture = (...p) => pathToFileURL(path.join(__dirname, 'fixtures', ...p)).
 
 async function recordMinimalFlow(siteId, sitesDir) {
   return recordSite({
+    security,
     siteId,
     url: fixture('paged', 'page1.html'),
     headless: true,

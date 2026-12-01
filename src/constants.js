@@ -32,6 +32,9 @@ const CHROMIUM_ARGS = ['--no-default-browser-check', '--disable-session-crashed-
 // more usefully reported as "drifted" than as "empty".
 const EXIT_CODE = {
   OK: 0,
+  SECURITY_BLOCKED: 16, // the security policy refused something (any PolicyError): a URL,
+  // a {{env:...}} secret, a key a flow or project file may not set, or an invalid policy
+  // file. Highest priority: it ends the run, which publishes no rows.
   DRIFT_BROKEN: 10, // drift.classifyDrift() returned BROKEN
   SELECTOR_UNRESOLVED: 11, // >=1 step error was type SELECTOR_UNRESOLVED - the site changed
   ABORTED: 13, // a fatal error stopped the run before it reached the end of the flow, or

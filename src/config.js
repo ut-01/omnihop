@@ -87,7 +87,9 @@ const {
   MIN_DELAY_MS,
   MAX_DELAY_MS,
 } = require('./constants');
-const { sanitizeFlowConfig, sanitizeProjectConfig } = require('./policy');
+const {
+  assertNoFlowSecurity, assertNoProjectSecurity, sanitizeFlowConfig, sanitizeProjectConfig,
+} = require('./policy');
 const { expandHome } = require('./profile');
 
 const CONFIG_FILENAME = 'omnihop.config.json';
@@ -787,7 +789,9 @@ function loadConfig({
   // Naming the user file explicitly changes nothing: it is already applied.
   if (foundPath === userPath) foundPath = null;
   if (foundPath) {
-    const patch = sanitizeProjectConfig(readConfigFile(foundPath), foundPath);
+    const raw = readConfigFile(foundPath);
+    assertNoProjectSecurity(raw, foundPath);
+    const patch = sanitizeProjectConfig(raw, foundPath);
     mergeLayer(config, patch, path.basename(foundPath) + ` (${foundPath})`);
     layers.push('file');
   }
@@ -802,6 +806,7 @@ function loadConfig({
 
   // Layer 4 - flow.config. A flow may be somebody else's file: it throws here if it tries
   // to choose the browser, its proxy or arguments, or where files go (see policy.js).
+  assertNoFlowSecurity(flow, flowConfig);
   const flowLayer = sanitizeFlowConfig(flowConfig !== undefined ? flowConfig : (flow && flow.config));
   if (flowLayer !== undefined && flowLayer !== null) {
     mergeLayer(config, flowLayer, 'flow.json "config"');

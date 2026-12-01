@@ -7,7 +7,7 @@
 // play() run underneath still shells out through the actual CLI (execSync), so what's
 // asserted is exactly what a cron job or cloud agent driving `run --all` would see on
 // stdout and on disk.
-require('./helpers/temp-home');
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

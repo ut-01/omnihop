@@ -427,7 +427,7 @@ test('play, verify and validate refuse a flow that names its own executable', as
   writeFlow('hostile', { config: { browser: { executablePath: '/bin/sh' } } });
   for (const command of ['play', 'verify', 'validate']) {
     const run = await cli(command, '--id=hostile', `--sites-dir=${sitesDir}`);
-    assert.strictEqual(run.status, 1, run.output);
+    assert.strictEqual(run.status, 16, run.output);
     assert.match(run.output, /may not set .*browser\.executablePath/);
   }
   await assert.rejects(api.play({ siteId: 'hostile', sitesDir }), /may not set/);

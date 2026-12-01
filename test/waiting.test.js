@@ -1,5 +1,7 @@
 // Automatic waiting, per-step wait keys, and the config that tunes them. Everything is
 // served from an intercepted origin or a temp dir - nothing leaves the machine.
+require('./helpers/file-policy').allowFileUrls();
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -14,7 +16,7 @@ const { loadConfig } = require('../src/config');
 const { validateFlow } = require('../src/flow-validate');
 const { play } = require('../index');
 
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 400, quietMs: 250 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 400, quietMs: 250 };
 const ORIGIN = 'http://fixture.test';
 
 let browser;

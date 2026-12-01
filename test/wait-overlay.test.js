@@ -1,6 +1,6 @@
 // The "Wait" button in a real browser: button -> panel -> pick -> waitFor in flow.json,
 // with none of the toolbar's own clicks leaking into the flow.
-require('./helpers/temp-home');
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -18,6 +18,7 @@ test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function record(siteId, drive) {
   return recordSite({
+    security,
     siteId,
     url: PAGE_URL,
     headless: true,

@@ -86,6 +86,9 @@ const EVENT = {
   RUN_BATCH_COMPLETED: 'run-batch-completed',
 };
 
+// Every line passes through here, so no {{env:...}} secret a run has typed can be logged.
+const { redactForLog } = require('./secrets');
+
 let logFormat = 'text';
 let currentSiteId;
 
@@ -118,12 +121,12 @@ function emitJsonLine(level, message, meta, stream) {
   if (siteId !== undefined) line.siteId = siteId;
   line.event = meta.event || EVENT.GENERIC;
   if (meta.path !== undefined) line.path = meta.path;
-  line.message = message;
+  line.message = redactForLog(message);
   // Any other opportunistic field a call site passed (candidateIndex, selector, type,
   // ...) rides along too, without clobbering the fields fixed above.
   for (const key of Object.keys(meta)) {
     if (key === 'siteId' || key === 'event' || key === 'path') continue;
-    line[key] = meta[key];
+    line[key] = redactForLog(meta[key]);
   }
   stream(JSON.stringify(line));
 }
@@ -133,17 +136,17 @@ function emitJsonLine(level, message, meta, stream) {
 // scheduled via cron in some other zone.
 function logInfo(message, meta = {}) {
   if (logFormat === 'json') return emitJsonLine('info', message, meta, console.log);
-  console.log(`[${new Date().toISOString()}] ${message}`);
+  console.log(`[${new Date().toISOString()}] ${redactForLog(message)}`);
 }
 
 function logWarn(message, meta = {}) {
   if (logFormat === 'json') return emitJsonLine('warn', message, meta, console.warn);
-  console.warn(`[${new Date().toISOString()}] WARN ${message}`);
+  console.warn(`[${new Date().toISOString()}] WARN ${redactForLog(message)}`);
 }
 
 function logError(message, meta = {}) {
   if (logFormat === 'json') return emitJsonLine('error', message, meta, console.error);
-  console.error(`[${new Date().toISOString()}] ERROR ${message}`);
+  console.error(`[${new Date().toISOString()}] ERROR ${redactForLog(message)}`);
 }
 
 module.exports = {

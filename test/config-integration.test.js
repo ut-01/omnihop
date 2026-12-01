@@ -6,6 +6,7 @@
 // does at runtime, once cli.js's threading (Phase 5.2) hands it down. Nothing here touches
 // process.env directly; every test builds its own env object, same discipline as
 // test/config.test.js.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -70,7 +71,7 @@ test('REPLAYRIGHT_TIMEOUTS_SETTLE_MS shortens how long a stalled settle conditio
 
     const started = Date.now();
     const stats = await runFlow(flow, {
-      page,
+      page, security,
       minDelayMs: 0,
       maxDelayMs: 0,
       resolveWaitMs: 300,
@@ -130,7 +131,7 @@ test('repeat.maxTimes from a omnihop.config.json file caps a repeat block below 
     assert.strictEqual(config.__meta.layers.includes('file'), true);
 
     const stats = await runFlow(loadMoreFlow, {
-      page,
+      page, security,
       minDelayMs: 0,
       maxDelayMs: 0,
       resolveWaitMs: 300,
@@ -156,7 +157,7 @@ test('a bare loadConfig() (no file/env/flow.config) reproduces exactly today\'s 
     assert.strictEqual(config.repeat.maxTimes, 50, 'sanity: this is the documented default, not a special test value');
 
     const stats = await runFlow(loadMoreFlow, {
-      page,
+      page, security,
       minDelayMs: 0,
       maxDelayMs: 0,
       resolveWaitMs: 300,
@@ -176,7 +177,7 @@ test('a bare loadConfig() (no file/env/flow.config) reproduces exactly today\'s 
 test('runFlow() called exactly as every pre-Phase-5.2 test calls it (no settleTimeoutMs/'
   + 'repeatDefaultTimes/repeatMaxTimes options) behaves identically to before this phase', async () => {
   await withPage(async (page) => {
-    const stats = await runFlow(loadMoreFlow, { page, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 });
+    const stats = await runFlow(loadMoreFlow, { page, security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 });
     assert.strictEqual(stats.repeatIterations, 3, 'HARD_LOOP_CEILING alone still bounds it, exactly as before config.js existed');
     assert.strictEqual(stats.foreachIterations, 9);
     assert.deepStrictEqual(stats.errors, []);

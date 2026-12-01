@@ -10,20 +10,37 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
-const { pathToFileURL } = require('node:url');
+const { execFile } = require('node:child_process');
+const http = require('node:http');
 
 const { runsDir } = require('../src/run-record');
 
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
-const fixture = (...p) => pathToFileURL(path.join(__dirname, 'fixtures', ...p)).href;
+// Served, with the variable approved for it: secrets are never typed into file: pages.
+const PAGE = fs.readFileSync(path.join(__dirname, 'fixtures', 'fill', 'index.html'));
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html' });
+  res.end(PAGE);
+});
+let origin;
+test.before(async () => {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  const policy = { env: { REPLAYRIGHT_TEST_PREFLIGHT_SECRET: [{ origin, anyField: true }] } };
+  fs.mkdirSync(path.join(os.homedir(), '.omnihop'), { recursive: true });
+  fs.writeFileSync(path.join(os.homedir(), '.omnihop', 'security.json'), JSON.stringify(policy));
+});
+test.after(() => {
+  server.closeAllConnections();
+  server.close();
+});
 
 function writeSecretFlow(sitesDir, siteId) {
   const siteDir = path.join(sitesDir, siteId);
   fs.mkdirSync(siteDir, { recursive: true });
   const flow = {
     siteId,
-    startUrl: fixture('fill', 'index.html'),
+    startUrl: `${origin}/`,
     verified: true,
     requiresHeaded: false,
     steps: [
@@ -40,19 +57,15 @@ function writeSecretFlow(sitesDir, siteId) {
   return siteDir;
 }
 
+// Asynchronous: the server that the child talks to lives in this process.
 function run(args, env) {
-  try {
-    const stdout = execSync(`node ${JSON.stringify(CLI)} ${args}`, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...env },
-    });
-    return { status: 0, stdout: stdout.toString(), stderr: '' };
-  } catch (err) {
-    return { status: err.status, stdout: err.stdout?.toString() ?? '', stderr: err.stderr?.toString() ?? '' };
-  }
+  return new Promise((resolve) => {
+    execFile('/bin/sh', ['-c', `node ${JSON.stringify(CLI)} ${args}`], { env: { ...process.env, ...env } },
+      (err, stdout, stderr) => resolve({ status: err ? err.code : 0, stdout, stderr }));
+  });
 }
 
-test('play fails fast, naming the missing variable, when a fill placeholder is unresolved', () => {
+test('play fails fast, naming the missing variable, when a fill placeholder is unresolved', async () => {
   const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-play';
   const siteDir = writeSecretFlow(sitesDir, siteId);
@@ -60,7 +73,7 @@ test('play fails fast, naming the missing variable, when a fill placeholder is u
   delete env.REPLAYRIGHT_TEST_PREFLIGHT_SECRET;
 
   try {
-    const { status, stderr } = run(`play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, env);
+    const { status, stderr } = await run(`play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, env);
 
     assert.notStrictEqual(status, 0);
     assert.match(stderr, /REPLAYRIGHT_TEST_PREFLIGHT_SECRET/);
@@ -75,13 +88,13 @@ test('play fails fast, naming the missing variable, when a fill placeholder is u
   }
 });
 
-test('play succeeds once the referenced environment variable is set', () => {
+test('play succeeds once the referenced environment variable is set', async () => {
   const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-play-ok';
   writeSecretFlow(sitesDir, siteId);
 
   try {
-    const { status } = run(
+    const { status } = await run(
       `play --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`,
       { REPLAYRIGHT_TEST_PREFLIGHT_SECRET: 'hunter2' }
     );
@@ -91,7 +104,7 @@ test('play succeeds once the referenced environment variable is set', () => {
   }
 });
 
-test('verify fails fast, naming the missing variable, when a fill placeholder is unresolved', () => {
+test('verify fails fast, naming the missing variable, when a fill placeholder is unresolved', async () => {
   const sitesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnihop-secrets-preflight-'));
   const siteId = 'secrets-preflight-verify';
   writeSecretFlow(sitesDir, siteId);
@@ -99,7 +112,7 @@ test('verify fails fast, naming the missing variable, when a fill placeholder is
   delete env.REPLAYRIGHT_TEST_PREFLIGHT_SECRET;
 
   try {
-    const { status, stderr } = run(`verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, env);
+    const { status, stderr } = await run(`verify --id=${siteId} --sites-dir=${JSON.stringify(sitesDir)} --headless=true`, env);
 
     assert.notStrictEqual(status, 0);
     assert.match(stderr, /REPLAYRIGHT_TEST_PREFLIGHT_SECRET/);

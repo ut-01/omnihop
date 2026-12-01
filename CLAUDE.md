@@ -48,6 +48,8 @@ headlessly against a local fixture. Verification of a real site is still done by
 
 Exit codes matter — they are the scheduled-job contract. `play` exits non-zero with a
 distinct code per cause (`src/constants.js#EXIT_CODE`, checked in this priority order):
+`16` security policy refusal (any `PolicyError`, from any command; ends the run, publishes
+no rows),
 `10` drift `BROKEN`, `11` any `SELECTOR_UNRESOLVED`, `14` any `ASSERT_FAILED` (an `assert`
 step's check failed — the page rendered fine but its state/data didn't match), `15` data
 suspect, `13` any other step error (`page-turn-failed`, `WAIT_TIMEOUT`, ...) or an aborted
@@ -212,6 +214,29 @@ whose logins it gets). `runFlow` opens a saved profile only when given `siteId`,
 - `config.js` runs `flow.config` through `policy.sanitizeFlowConfig` and project config
   files through `sanitizeProjectConfig`: privileged keys throw, blank ones are dropped so
   they cannot clear a user's setting. `~/.omnihop/config.json` is the user layer.
+
+### Security policy: `src/security.js` over `policy.js`, `security-file.js`, `secrets.js`
+
+A flow.json may be somebody else's, so replay denies by default. Invariants:
+
+- The policy comes only from `~/.omnihop/security.json`, `--security=<path>`, or library
+  `security` / `securityFile`. `loadConfig` refuses `security` keys in project config and
+  flows. `resolveSecurity` loads it once per command (`run --all` hands its own to each
+  site). `runFlow`, `verifyFlow` and `recordSite` never read a file: no `security` means
+  deny. `verifyFlow` passes options by name, so a new one must be added to its list.
+- Commands call `assertPreflight` before any browser, probe or display work.
+- Every URL from a flow or the command line goes through `gotoAllowed` (or
+  `classifyDetailHref` plus `assertLanded` for detail tabs, checked only if `goto`
+  succeeded).
+- Fills go through `fillWithSecrets` with the run's registry. Redact an error before it is
+  split or wrapped, and a row before it reaches `stats.records` or the chunk writer; `code`,
+  `type` and `path` are left alone. `log.js` redacts every line.
+- After a secret is typed (or from the start, with a saved profile and a flow that uses
+  secrets) no failure screenshot/HTML is written.
+- `PolicyError` is fatal at every depth (`isFatal`), is never recorded as a step error,
+  and `post-run.js` discards the run's rows.
+- Tests opt into `file:` fixtures with `test/helpers/file-policy.js`. Secrets need a
+  served page.
 
 ### Replay: `src/interpret.js` + `src/candidates.js`
 

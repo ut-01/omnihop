@@ -1,5 +1,7 @@
 // Page turns judged by row identity, not "some text under the list changed".
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
+const http = require('node:http');
 const assert = require('node:assert');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -7,7 +9,7 @@ const { chromium } = require('playwright');
 
 const { runFlow } = require('../src/interpret');
 
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 500, quietMs: 150 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 500, quietMs: 150 };
 const fixtureUrl = (file) => pathToFileURL(path.join(__dirname, 'fixtures', 'ticking', file)).href;
 
 let browser;
@@ -126,14 +128,23 @@ test('a repeat that advances BEFORE reading its list does not wait for a second 
   assert.ok(Date.now() - started < 6000);
 });
 
-test('a list with no text to identify rows by still follows "Load More"', async () => {
+test('a list with no text to identify rows by still follows "Load More"', async (t) => {
   const html = `<ul><li><i></i></li><li><i></i></li></ul><button id="more">More</button><script>
     let left = 2;
     more.onclick = () => { document.querySelector('ul').insertAdjacentHTML('beforeend', '<li><i></i></li>');
       if (--left === 0) more.disabled = true; };
   </script>`;
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(html);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
   const stats = await run({
-    startUrl: `data:text/html,${encodeURIComponent(html)}`,
+    startUrl: `http://127.0.0.1:${server.address().port}/`,
     steps: [{
       kind: 'repeat',
       times: 5,

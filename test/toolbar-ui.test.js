@@ -1,6 +1,6 @@
 // Toolbar labels and layout: visible plain-language button text, unchanged markers, and a
 // toolbar that stays usable in both orientations at every corner.
-require('./helpers/temp-home');
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -17,6 +17,7 @@ test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function record(siteId, viewport, drive) {
   return recordSite({
+    security,
     siteId,
     url: PAGE_URL,
     headless: true,

@@ -225,9 +225,37 @@ in `~/.omnihop/security.json` or in a file given with `--security=<path>`:
 - Local `file:` pages work only if `allowFileUrls` is `true` and the flow's `startUrl` is
   also a `file:` address.
 
-**Updating an older setup:** if you already use `{{env:NAME}}`, add each name and the sites
-that may receive it to the approvals file before the next scheduled run. A name used in a
-field that is not a password field (a user name, for example) needs the `anyField` form.
+- An address is exactly scheme, host and optional port. A subdomain, or `http` instead of
+  `https`, is a different address. A field inside a frame needs the frame's address and the
+  address of every page around it.
+- The approvals file is the only source. `omnihop.config.json` and `flow.json` may not set
+  `security`. `--security=<path>` replaces `~/.omnihop/security.json`; the two are not
+  merged.
+
+`record`, `verify` and `play` check a flow before opening a browser, and `validate`
+reports the same problems. Replay also checks every page it is sent to (`startUrl`,
+`navigate` steps, links that open an item's page, and where redirects end): only `http`,
+`https`, `about:blank` and, with the opt-in, `file:`. Anything refused ends the run with
+exit code `16` and writes no data.
+
+Once a secret has been typed, omnihop replaces it with `[redacted:NAME]` in saved rows,
+reports, messages and logs, in the usual encodings, and no longer saves failure
+screenshots or HTML. A flow that uses secrets and replays with a saved browser profile is
+treated that way from the start. This cannot catch every form a website might turn a value
+into, so only approve sites you trust.
+
+### Upgrading an older setup
+
+- **`{{env:NAME}}` placeholders** need an approval before the next scheduled run; without
+  one, `play` exits `16`. Add each name with the sites that may receive it. A field that is
+  not a password field (a user name, for example) needs the `anyField` form.
+- **Flows that open `file:` pages** need `"allowFileUrls": true`. This also applies to
+  `record --url=file://...`.
+- **`data:` and other non-web addresses** are no longer opened.
+- Secrets are no longer typed into `file:` pages at all; serve such a page over `http`.
+- A refused `flow.json` or `omnihop.config.json` setting now exits `16` instead of `1`.
+
+Flows that only visit `http` and `https` pages and use no placeholders need no change.
 
 ## How replay stays reliable
 
@@ -290,13 +318,17 @@ Scheduled jobs can act on the exit code of `play` without reading the log.
 | Code | Meaning |
 |-----:|---|
 | `0` | Success |
-| `1` | The command could not run or stopped on an error (for example, no flow, bad settings, a missing secret) |
+| `1` | The command could not run or stopped on an error (for example, no flow, bad settings, an unset secret variable) |
 | `10` | The drift check says `BROKEN` |
 | `11` | A step could not find its element |
 | `12` | The run did nothing |
 | `13` | A step failed (for example a `waitFor` timeout or a page that did not turn), or the run was stopped early |
 | `14` | A check (`assert`) failed |
 | `15` | Data suspect: a field is empty everywhere, or the row count dropped sharply. The previous good output is kept; `omnihop accept --id=<id>` approves a new baseline |
+| `16` | The security policy refused a page, a secret or a setting, or the approvals file is invalid. Nothing is published. Every command can exit with this |
+
+`16` comes before all others: it ends the run at once. `run --all` shows it per site and
+itself exits `1`.
 
 When several of `10` to `15` apply, the first in this order is used: `10`, `11`, `14`,
 `15`, `13`, `12`. A step that fails outside every loop ends the run and is reported with
@@ -430,7 +462,9 @@ mount that folder too if replays need them.
 ## Using it from Node
 
 `require('omnihop')` provides `record`, `verify`, `play`, `list` and `loadFlow` as async
-functions that return data.
+functions that return data. `record`, `verify` and `play` read approvals from
+`~/.omnihop/security.json`, from `securityFile: '<path>'`, or from a `security` object with
+the same shape (not both). A refusal rejects with an error named `PolicyError`.
 
 ## How it works
 
@@ -464,6 +498,7 @@ Information reaches omnihop in three ways:
 | `src/drift.js` | Detects site changes |
 | `src/output.js` | Writes CSV and JSON |
 | `src/config.js` | Settings |
+| `src/security.js`, `src/policy.js`, `src/secrets.js` | What replay may visit and type, and redaction |
 | `src/emit.js` | Writes the readable `flow.js` |
 
 Files kept for each site in `sites/<id>/`: `flow.json`, `flow.js`,

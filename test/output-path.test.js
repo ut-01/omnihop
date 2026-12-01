@@ -11,7 +11,7 @@
 // project" directory rather than relying on the test runner's own cwd - reusing the
 // REPO_ROOT the test runner happens to start from would make the bug invisible even with
 // the fix reverted, exactly the mistake the first version of this test made.
-require('./helpers/temp-home');
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

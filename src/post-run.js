@@ -27,6 +27,7 @@ const drift = require('./drift');
 const { buildRunRecord, writeRunRecord, sanitizeTimestamp } = require('./run-record');
 const { EXIT_CODE } = require('./constants');
 const files = require('./files');
+const { PolicyError } = require('./policy');
 
 // The latest play's fingerprint and rows, kept only while `accept` may approve them.
 const PENDING_FILE = 'pending-baseline.json';
@@ -133,10 +134,14 @@ function openOutput({ config, siteId, siteDir, command }) {
       runOptions: { outputPath: partial, outputFormat: format },
       release,
 
-      // kind: 'publish' | 'reject' | 'side' | 'verify'
+      // kind: 'publish' | 'reject' | 'side' | 'verify' | 'discard'
       publish(kind, records = [], { times } = {}) {
         const written = { outputPath: null, rejectedPath: null, sidePath: null };
-        if (kind === 'publish') written.outputPath = publishReal(records);
+        if (kind === 'discard') {
+          fs.rmSync(partial, { force: true });
+          // An older verify file must not pass for this run's.
+          if (isVerify) fs.rmSync(sibling('verify'), { force: true });
+        } else if (kind === 'publish') written.outputPath = publishReal(records);
         else if (kind === 'reject') written.rejectedPath = keep(rejectedName(), records);
         else if (kind === 'side') written.sidePath = keep(sibling(`times-${times}`), records);
         else {
@@ -163,7 +168,10 @@ function openOutput({ config, siteId, siteDir, command }) {
           }
         };
         try {
-          const written = attempt(() => output.publish(isVerify ? 'verify' : 'reject'), {});
+          // A run the security policy stopped keeps no rows anywhere.
+          const refused = err instanceof PolicyError;
+          const kept = isVerify ? 'verify' : 'reject';
+          const written = attempt(() => output.publish(refused ? 'discard' : kept), {});
           if (isVerify) attempt(() => setVerified(siteDir, false));
           err.rejectedPath = written.rejectedPath;
           err.runRecordPath = writeRunRecord(siteDir, buildRunRecord({
@@ -171,7 +179,7 @@ function openOutput({ config, siteId, siteDir, command }) {
             siteId,
             startedAt,
             durationMs: Date.now() - startedAt.getTime(),
-            exitCode: 1,
+            exitCode: err instanceof PolicyError ? EXIT_CODE.SECURITY_BLOCKED : 1,
             error: err.message,
             ...written,
           }));

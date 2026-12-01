@@ -3,7 +3,7 @@
 // row against the same static fixture, same shape as test/output-path.test.js's
 // own execSync pattern. Confirms sites/<id>/output.records.jsonl accumulates every
 // run's rows while output.csv stays deduped to one row per item.
-require('./helpers/temp-home');
+require('./helpers/file-policy').allowFileUrls();
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

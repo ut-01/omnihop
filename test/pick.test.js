@@ -5,6 +5,7 @@
 // (2 items) because the item was forced to be a direct child of the picked container. The
 // relative selector to the job link then matched 20 elements inside each section, which
 // worked on item 0 and threw a strict-mode violation on item 1.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -64,7 +65,7 @@ test('the repeating unit is the job row, not a decoy level', async () => {
 test('replaying it opens all 20 rows, one per iteration', async () => {
   assert.ok(flow, 'depends on the recording test above');
 
-  const { ok, reasons, stats } = await verifyFlow(flow, { headless: true, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
+  const { ok, reasons, stats } = await verifyFlow(flow, { headless: true, security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 2000 });
 
   assert.strictEqual(stats.foreachIterations, 20, 'every row should be visited exactly once');
   assert.deepStrictEqual(stats.errors, [], 'no ambiguous or unresolved selectors');

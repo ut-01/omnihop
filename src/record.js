@@ -25,6 +25,8 @@ const { isOverlayAction, parseMarker } = require('./generalize');
 const { MARKER_PREFIX } = require('./constants');
 const { logInfo, logWarn, logError, EVENT } = require('./log');
 const { openBrowser, PROFILE_VERSION } = require('./browser');
+const { assertNavigationAllowed } = require('./policy');
+const { gotoAllowed } = require('./security');
 const { ensureDisplay } = require('./display');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -124,7 +126,13 @@ async function recordSite({
   // config.js's resolved sitesDir (Phase 5.4's --sites-dir). Defaults to the repo's own
   // sites/, matching every pre-5.4 caller's behavior unchanged.
   sitesDir = path.join(REPO_ROOT, 'sites'),
+  // The approvals (policy.js), already loaded; only a file: start URL needs one here.
+  security,
 }) {
+  // Refused before anything is created or opened. Where the person goes afterwards is
+  // theirs to choose.
+  assertNavigationAllowed(url, { security, startUrl: true });
+
   // `npx playwright codegen` has no flag to inject our own overlay, and the eventSink we
   // need is only wired up when the recorder runs in api mode - which the CLI never does.
   // So we drive the recorder ourselves.
@@ -166,7 +174,7 @@ async function recordSite({
     });
     try {
       return await recordSession({
-        siteId, url, drive, context: session.context, paths, savedProfile: !!session.profileDir,
+        siteId, url, drive, security, context: session.context, paths, savedProfile: !!session.profileDir,
       });
     } finally {
       // Also wipes the profile again when clearTracking asked for it.
@@ -179,7 +187,7 @@ async function recordSite({
   }
 }
 
-async function recordSession({ siteId, url, drive, context, paths, savedProfile }) {
+async function recordSession({ siteId, url, drive, security, context, paths, savedProfile }) {
   const actionLog = [];
   const overlayEvents = [];
   const pending = [];
@@ -298,7 +306,7 @@ async function recordSession({ siteId, url, drive, context, paths, savedProfile 
   // never hits zero in between and does not trip the close handler above.
   const page = await context.newPage();
   if (initialPage && initialPage !== page) await initialPage.close();
-  await page.goto(url);
+  await gotoAllowed(page, url, { security, startUrl: true });
 
   if (drive) {
     try {

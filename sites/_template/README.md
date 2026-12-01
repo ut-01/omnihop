@@ -434,7 +434,18 @@ one row per foreach iteration and write them to `sites/<id>/output.csv` by defau
 at least one field was tagged anywhere in the flow.
 
 Each secret must also be approved in `~/.omnihop/security.json` (or `--security=<path>`)
-before it is typed anywhere; see "Passwords and other secrets" in the main README.
+before it is typed anywhere; see "Passwords and other secrets" in the main README. An
+unapproved name, or a page or field the approval does not cover, exits `16`. Secrets are
+typed only into `http`/`https` pages.
+
+### Pages a flow may visit
+
+`startUrl`, `navigate` steps, `opensDetail` links and redirects may lead to `http`,
+`https` or `about:blank`. A `file:` `startUrl` needs `"allowFileUrls": true` in the
+approvals file, and only a local page may lead to another local page. An `opensDetail`
+target with no link address, or a `javascript:` one, is clicked in place. Anything else
+ends the run with exit `16`, even inside a loop. `flow.json` may not contain a `security`
+key.
 
 ### Accumulating rows across runs: `output.mode`
 

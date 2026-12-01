@@ -2,6 +2,7 @@
 // 'extract', a failed assertion always fails the run, tagged with a distinct error code
 // (ASSERT_FAILED, src/constants.js#EXIT_CODE.ASSERT_FAILED) so cli.js can report it
 // separately from a vanished action target (SELECTOR_UNRESOLVED) or drift.
+const { security } = require('./helpers/file-policy');
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -11,7 +12,7 @@ const { chromium } = require('playwright');
 const { runFlow } = require('../src/interpret');
 
 const fixture = (...p) => pathToFileURL(path.join(__dirname, 'fixtures', ...p)).href;
-const FAST = { minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
+const FAST = { security, minDelayMs: 0, maxDelayMs: 0, resolveWaitMs: 300 };
 
 let browser;
 test.before(async () => { browser = await chromium.launch({ headless: true }); });
