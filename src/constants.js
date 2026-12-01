@@ -87,13 +87,26 @@ module.exports = {
   // count as finished.
   QUIET_MS: 500,
 
-  // How soon after an action a request or DOM change must show up for replay to wait for
-  // it. An action that does nothing observable costs only this much.
+  // How soon after a page-level action a request or DOM change must show up for replay to
+  // wait for it. An action that does nothing observable costs only this much.
   ACTIVITY_GRACE_MS: 100,
+
+  // The quiet window for changes with no xhr/fetch behind them (never longer than
+  // quietMs): such a render is nearly always complete the moment it is visible.
+  DOM_QUIET_MS: 150,
+
+  // The same inside a single list item (and the grace period of an item-scoped action),
+  // which is paid once per row.
+  ITEM_QUIET_MS: 20,
 
   // How long an extract waits for a blank field to fill in - paid once per field per list,
   // so a column that is legitimately empty does not cost this on every row.
   FIELD_WAIT_MS: 2000,
+
+  // Rows after the first one found blank or missing still wait this long - always when an
+  // action ran on that row, otherwise until the list's budget below is used up.
+  LATER_FIELD_WAIT_MS: 400,
+  LATER_FIELD_BUDGET_MS: 2000,
 
   // The values a step's waitFor.state may take.
   WAIT_FOR_STATES: ['visible', 'hidden', 'changed'],

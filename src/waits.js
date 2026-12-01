@@ -2,10 +2,15 @@
 //
 // Everything replay waits on that Playwright's own auto-waiting cannot see: "has the
 // page gone quiet after that action", "has this list finished rendering", "did the page
-// actually turn". Nothing here logs or touches run stats - each function reports what
-// happened and interpret.js decides whether that is a warning, an error or nothing.
+// actually turn", and the row identity the last two are judged by. Nothing here logs or
+// touches run stats - each function reports what happened and interpret.js decides
+// whether that is a warning, an error or nothing.
+//
+// Quiet windows come in three sizes. A page with xhr/fetch traffic gets the configured
+// quietMs. A change with no request behind it is usually finished the moment it is seen,
+// so it gets DOM_QUIET_MS; inside a single list item, ITEM_QUIET_MS.
 const { sleep } = require('./log');
-const { ACTIVITY_GRACE_MS } = require('./constants');
+const { ACTIVITY_GRACE_MS, DOM_QUIET_MS, ITEM_QUIET_MS } = require('./constants');
 
 const TRACKED_REQUESTS = new Set(['xhr', 'fetch', 'document']);
 
@@ -13,23 +18,26 @@ const TRACKED_REQUESTS = new Set(['xhr', 'fetch', 'document']);
 // title, not a spinner.
 const LOADING_TEXT = /^(loading( (data|results|items|rows|more))?|please wait|fetching( (data|results))?)\s*(\.+|…)?$/i;
 
-const pollInterval = (quietMs) => Math.min(200, Math.max(50, Math.floor(quietMs / 3)));
+const pollInterval = (windowMs) => Math.min(200, Math.max(20, Math.floor(windowMs / 3)));
 
-// --- after an action ----------------------------------------------------------
+// --- request activity ---------------------------------------------------------
 
-// Counts in-flight requests per page. Listeners go on lazily, before the first action on
-// a page, and come off again in dispose() - runFlow may be driving a caller-owned page.
+// Counts requests per page. Listeners go on lazily, before the first action on a page,
+// and come off again in dispose() - runFlow may be driving a caller-owned page.
 function createActivityTracker() {
   const pages = new Map();
 
   function watch(page) {
     let state = pages.get(page);
     if (state) return state;
-    state = { started: 0, inflight: new Map() };
+    // `data` counts xhr/fetch only; `dataAtMark` is its value at the last action.
+    state = { started: 0, data: 0, dataAtMark: 0, inflight: new Map() };
     const onRequest = (request) => {
-      if (!TRACKED_REQUESTS.has(request.resourceType())) return;
+      const type = request.resourceType();
+      if (!TRACKED_REQUESTS.has(type)) return;
       state.started += 1;
-      state.inflight.set(request, Date.now());
+      if (type !== 'document') state.data += 1;
+      state.inflight.set(request, { at: Date.now(), data: type !== 'document' });
     };
     const onDone = (request) => state.inflight.delete(request);
     page.on('request', onRequest);
@@ -44,53 +52,75 @@ function createActivityTracker() {
     return state;
   }
 
+  // Has the page asked its server for anything since the last action (or still is)?
+  function fetching(page) {
+    const state = watch(page);
+    return state.data > state.dataAtMark || [...state.inflight.values()].some((r) => r.data);
+  }
+
   function dispose() {
     for (const state of pages.values()) state.detach();
     pages.clear();
   }
 
-  return { watch, dispose };
+  return { watch, fetching, dispose };
 }
 
-// "List content steady" measured as the number of elements, not their text: a page with
-// live-updating prices never has steady text, but rows arriving or leaving always move
-// this number.
-async function elementCount(page) {
+// --- after an action ----------------------------------------------------------
+
+// "Content steady" measured as the number of elements, not their text: a page with
+// live-updating prices never has steady text, but content arriving or leaving moves this
+// number. `scope` narrows it to the item acted on, so churn elsewhere does not count.
+async function elementCount(page, scope) {
   try {
+    if (scope) return await scope.evaluate((el) => el.getElementsByTagName('*').length, null, { timeout: 200 });
     return await page.evaluate(() => document.getElementsByTagName('*').length);
   } catch {
-    return null; // mid-navigation
+    return null; // mid-navigation, or the item was replaced
   }
 }
 
 // Taken immediately before acting, so waitForQuiet can tell "this action did nothing
 // observable" (return at once) from "something is happening" (wait it out).
-async function markActivity(tracker, page) {
+async function markActivity(tracker, page, scope = null) {
   const state = tracker.watch(page);
-  return { state, started: state.started, count: await elementCount(page) };
+  const count = await elementCount(page, scope);
+  state.dataAtMark = state.data;
+  return { state, scope, local: !!scope, at: Date.now(), started: state.started, count };
 }
 
 async function waitForQuiet(page, mark, { quietMs, timeoutMs }) {
   const since = Date.now();
-  // A request already older than the whole budget is a long-poll, not this action's work.
-  const pending = () => [...mark.state.inflight.values()].filter((at) => at >= since - timeoutMs).length;
+  const { state, local } = mark;
+  // Only requests this action could have caused: a long-poll already open is not one.
+  const pending = () => [...state.inflight.values()].filter((r) => r.at >= mark.at - ACTIVITY_GRACE_MS).length;
+  let { scope } = mark;
+  const measure = async () => {
+    const count = await elementCount(page, scope);
+    if (count !== null || !scope) return count;
+    scope = null; // the item is gone: judge by the whole page from here on
+    return elementCount(page, null);
+  };
 
-  await sleep(Math.min(ACTIVITY_GRACE_MS, quietMs));
-  let count = await elementCount(page);
-  if (mark.state.started === mark.started && !pending() && count !== null && count === mark.count) {
+  await sleep(Math.min(local ? ITEM_QUIET_MS : ACTIVITY_GRACE_MS, quietMs));
+  let count = await measure();
+  if (state.started === mark.started && !pending() && count !== null && count === mark.count && scope === mark.scope) {
     return { quiet: true };
   }
 
-  let last = count;
   let steadySince = Date.now();
   for (;;) {
     if (page.isClosed()) return { quiet: true };
+    const window = state.data > state.dataAtMark ? quietMs
+      : Math.min(quietMs, local ? ITEM_QUIET_MS : DOM_QUIET_MS);
+    await sleep(Math.min(50, window));
+    const next = await measure();
     const busy = pending();
     const now = Date.now();
-    if (busy || count === null || count !== last) {
+    if (busy || next === null || next !== count) {
       steadySince = now;
-      last = count;
-    } else if (now - steadySince >= quietMs) {
+      count = next;
+    } else if (now - steadySince >= window) {
       return { quiet: true };
     }
     if (now - since >= timeoutMs) {
@@ -100,8 +130,6 @@ async function waitForQuiet(page, mark, { quietMs, timeoutMs }) {
         reason: busy ? `${busy} request(s) still pending` : 'page content still changing',
       };
     }
-    await sleep(50);
-    count = await elementCount(page);
   }
 }
 
@@ -112,7 +140,7 @@ const trimmed = async (locator) => (await locator.allInnerTexts()).map((t) => t.
 // One round trip per column. `rows` is each item's whole text; `columns[n]` is the n-th
 // extract field's values across the list, read through whichever of its candidates
 // matches the most rows - a text-based primary selector recorded on page 1 matches
-// nothing on page 2, and the list is identified by values, not by how they were found.
+// nothing on page 2, and rows are identified by values, not by how they were found.
 async function readList(itemsLocator, fieldSteps) {
   const rows = await trimmed(itemsLocator);
   const columns = [];
@@ -142,21 +170,108 @@ function isPlaceholder({ count, rows, columns }) {
   return columns.length > 0 || rows.some(Boolean);
 }
 
-// Which column identifies a row. Normally the first extracted field. It is passed over
-// only when it cannot tell rows apart: mostly blank, a 1..N row counter that restarts on
-// every page, or mostly repeated values while a later field is mostly distinct. null
-// means "no usable field" - fall back to whole-row text.
-function chooseIdentity({ count, columns }) {
-  const filled = (i) => columns[i].filter(Boolean);
-  const usable = columns.map((_, i) => i).filter((i) => filled(i).length >= Math.max(1, Math.ceil(count / 2)));
-  const isCounter = (i) => count > 1 && filled(i).every((v, n) => v.replace(/[.)]$/, '') === String(n + 1));
-  const isDistinct = (i) => new Set(filled(i)).size * 2 > filled(i).length;
-  const candidates = usable.filter((i) => !isCounter(i));
-  return candidates.find(isDistinct) ?? candidates[0] ?? usable[0] ?? null;
+// `read` resolves the list afresh and returns { items, snapshot }. The first call is
+// allowed to throw (the list is not there at all); later ones are transient.
+//
+// Steady = not a placeholder, and either count and field values unchanged for the quiet
+// window, or the count alone unchanged for three times that (live data that never stops
+// ticking). A list SHORTER than expected is probably still filling in, so it must hold
+// for three times quietMs; a longer one for twice the window.
+//
+// `known` is the snapshot a page turn has just watched hold steady: reading the same
+// thing again needs no second wait.
+async function waitForSteadyList(read, { quietMs, timeoutMs, expectedCount, window, known, observe }) {
+  const signature = (s) => JSON.stringify([s.count, s.columns.length ? s.columns : s.rows]);
+  const deadline = Date.now() + timeoutMs;
+  let current = await read(true);
+  const short = (s) => !!expectedCount && s.count < expectedCount;
+  if (known && !short(current.snapshot) && signature(known) === signature(current.snapshot)) {
+    return { ...current, steady: true };
+  }
+  let countSince = Date.now();
+  let contentSince = countSince;
+
+  for (;;) {
+    await sleep(pollInterval(window()));
+    let next = null;
+    try { next = await read(false); } catch { /* mid re-render */ }
+    const now = Date.now();
+    if (!next) {
+      countSince = now;
+      contentSince = now;
+    } else {
+      if (next.snapshot.count !== current.snapshot.count) countSince = now;
+      if (signature(next.snapshot) !== signature(current.snapshot)) contentSince = now;
+      observe?.(current.snapshot, next.snapshot);
+      current = next;
+      const { snapshot } = current;
+      if (!isPlaceholder(snapshot)) {
+        let need = window();
+        if (expectedCount && snapshot.count > expectedCount) need *= 2;
+        if (short(snapshot)) need = quietMs * 3;
+        if (now - contentSince >= need || now - countSince >= need * 3) return { ...current, steady: true };
+      }
+    }
+    if (now >= deadline) return { ...current, steady: false };
+  }
 }
 
-function identityKeys(snapshot, identity) {
-  return identity === null ? snapshot.rows : (snapshot.columns[identity] || []);
+// --- row identity -------------------------------------------------------------
+
+// "3 days ago", "just now", "· 5m": written (or rewritten) as time passes without the row
+// changing, so identity ignores it, separator and all.
+const RELATIVE_AGE = /\s*[·•|(–-]?\s*(\b\d+\s*[a-z]+\s+ago\b|\bjust now\b|(?<=[·•|(]\s*)\d+\s?[smhdw]\b)\)?/gi;
+const normalize = (value) => (value || '').replace(RELATIVE_AGE, '').trim();
+// Prices, counts, percentages, bare ages: the values that tick.
+const isNumberLike = (value) => !normalize(value) || /^[^\p{L}]*\d[^\p{L}]*(%|[kmb])?$/iu.test(normalize(value));
+
+const aligned = (snapshot, i) => snapshot.columns[i]?.length === snapshot.count;
+const isNumericColumn = (snapshot, i) => snapshot.columns[i].filter(Boolean).every(isNumberLike);
+const mostlyDistinct = (keys) => new Set(keys.filter(Boolean)).size * 2 > keys.filter(Boolean).length;
+// A row number that reads 1..N restarts on every page, so it identifies nothing.
+const isCounter = (values) => values.length > 1 && values.every((v, n) => v.replace(/[.)]$/, '') === String(n + 1));
+
+// The columns that changed although these are visibly the same rows: another column that
+// tells rows apart reads exactly as before, row for row. A text column is only distrusted
+// on the evidence of another text column. `appended` also compares a list that grew,
+// over the rows it had before.
+function changedColumns(before, after, { appended = false } = {}) {
+  const sameShape = appended ? after.count > before.count : after.count === before.count;
+  if (!before.count || !sameShape) return [];
+  const usable = before.columns.map((_, i) => i).filter((i) => aligned(before, i) && aligned(after, i));
+  const same = (i) => before.columns[i].every((value, row) => value === after.columns[i][row]);
+  const anchors = usable.filter((i) => same(i) && mostlyDistinct(before.columns[i]) && !isCounter(before.columns[i]));
+  if (!anchors.length) return [];
+  const textAnchor = anchors.some((i) => !isNumericColumn(before, i));
+  return usable.filter((i) => !same(i) && (textAnchor || isNumericColumn(before, i)));
+}
+
+// For two reads with no page turn between them: whatever changed is live data.
+function observeVolatile(before, after, volatile, options) {
+  for (const i of changedColumns(before, after, options)) volatile.add(i);
+}
+
+// The columns that identify a row when comparing two reads of a list: every field present
+// exactly once per row in both and not volatile - text ones if they tell rows apart,
+// else with the numeric ones added. Empty when no field does, which means "use the whole
+// row text".
+function identityColumns(before, after, volatile) {
+  const usable = before.columns.map((_, i) => i).filter((i) => !volatile.has(i)
+    && aligned(before, i) && (!after?.count || aligned(after, i))
+    && before.columns[i].some(Boolean) && !isCounter(before.columns[i]));
+  const text = usable.filter((i) => !isNumericColumn(before, i));
+  for (const set of [text, usable]) {
+    if (set.length && mostlyDistinct(rowKeys(before, set))) return set;
+  }
+  return [];
+}
+
+function rowKeys(snapshot, columns) {
+  if (!columns.length) return snapshot.rows.map(normalize);
+  return Array.from({ length: snapshot.count }, (_, row) => {
+    const values = columns.map((i) => normalize(snapshot.columns[i][row]));
+    return values.some(Boolean) ? values.join('\u0001') : '';
+  });
 }
 
 // Is there a row in `after` that was not in `before`? Counted as a multiset, so a live
@@ -172,78 +287,97 @@ function hasNewKeys(before, after) {
   });
 }
 
-// "Load More" appended to the list we already walked, as opposed to a new page that
-// replaced it. With no identity field only the first row is compared, since later rows
-// may legitimately change text (marked as read, expanded) once visited.
-function isSameListExtended(previous, snapshot) {
-  if (snapshot.count < previous.count) return false;
-  const keys = identityKeys(snapshot, previous.identity);
-  if (previous.identity === null) return keys.length > 0 && keys[0] === previous.keys[0];
-  return previous.keys.length > 0 && previous.keys.every((key, i) => keys[i] === key);
-}
-
-// `read` resolves the list afresh and returns { items, snapshot }. The first call is
-// allowed to throw (the list is not there at all); later ones are transient.
+// Which rows of `current` still need reading, given the rows of `previous` already read.
 //
-// Steady = not a placeholder, and either count and field values unchanged for quietMs, or
-// the count alone unchanged for three times that (live data that never stops ticking).
-// A count differing from the recorded one must hold twice as long: a short list still
-// filling in, or a briefly duplicated one, both look "different from recording".
-async function waitForSteadyList(read, { quietMs, timeoutMs, expectedCount }) {
-  const signature = (s) => JSON.stringify([s.count, s.columns.length ? s.columns : s.rows]);
-  const deadline = Date.now() + timeoutMs;
-  let current = await read(true);
-  let countSince = Date.now();
-  let contentSince = countSince;
+//   resumed   at least half the old rows are recognised ("Load More", an infinite or
+//             windowed list): read only the unrecognised ones. An old row that changed in
+//             place - unrecognised, sitting where its neighbours say it should - counts
+//             as read (`changed`).
+//   restarted otherwise this is a new page: read everything. `suspicious` when it does
+//             not look like one (some rows repeat, or the list only grew).
+function resumeList(previous, current, volatile) {
+  observeVolatile(previous, current, volatile, { appended: true });
+  const columns = identityColumns(previous, current, volatile);
+  const before = rowKeys(previous, columns);
+  const after = rowKeys(current, columns);
+  const waiting = new Map();
+  before.forEach((key, j) => waiting.set(key, [...(waiting.get(key) || []), j]));
+  const matchOf = after.map((key) => waiting.get(key)?.shift());
+  const matched = matchOf.filter((j) => j !== undefined).length;
+  const all = after.map((_, i) => i);
 
-  for (;;) {
-    await sleep(pollInterval(quietMs));
-    let next = null;
-    try { next = await read(false); } catch { /* mid re-render */ }
-    const now = Date.now();
-    if (!next) {
-      countSince = now;
-      contentSince = now;
-    } else {
-      if (next.snapshot.count !== current.snapshot.count) countSince = now;
-      if (signature(next.snapshot) !== signature(current.snapshot)) contentSince = now;
-      current = next;
-      if (!isPlaceholder(current.snapshot)) {
-        const odd = expectedCount && current.snapshot.count !== expectedCount;
-        const need = odd ? quietMs * 2 : quietMs;
-        if (now - contentSince >= need || now - countSince >= need * 3) return { ...current, steady: true };
-      }
-    }
-    if (now >= deadline) return { ...current, steady: false };
+  if (!matched || matched * 2 < before.length) {
+    const hadText = before.some(Boolean);
+    return { unseen: all, resumed: false, changed: 0, suspicious: hadText && (matched > 0 || current.count > previous.count) };
   }
+
+  const newIndexOf = new Map();
+  matchOf.forEach((j, i) => { if (j !== undefined) newIndexOf.set(j, i); });
+  const matchedOld = [...newIndexOf.keys()].sort((a, b) => a - b);
+  const changed = new Set();
+  for (let j = 0; j < before.length; j += 1) {
+    if (newIndexOf.has(j)) continue;
+    const anchor = [...matchedOld].reverse().find((k) => k < j) ?? matchedOld.find((k) => k > j);
+    const i = newIndexOf.get(anchor) + (j - anchor);
+    if (i >= 0 && i < after.length && matchOf[i] === undefined) changed.add(i);
+  }
+  return {
+    unseen: all.filter((i) => matchOf[i] === undefined && !changed.has(i)),
+    resumed: true,
+    changed: changed.size,
+    suspicious: false,
+  };
 }
 
-// `lists` is [{ read, previous: { identity, keys, count } }]. Resolves
-//   'turned'    - some list shows rows it did not have before, steady for quietMs (or the
-//                 budget ran out while it was still settling, or it emptied for good)
-//   'unchanged' - no new rows ever showed up
-async function waitForPageTurn(lists, { quietMs, timeoutMs }) {
+// --- page turns ---------------------------------------------------------------
+
+// `lists` is [{ read, previous: snapshot, volatile }]. A list has turned once it shows
+// rows it did not have before AND those rows hold steady for the quiet window - values
+// that never hold still are live data, not a new page. A list that empties and stays
+// empty has also turned.
+//
+// Resolves { turned, snapshots } where snapshots[i] is the steady new read of list i.
+async function waitForPageTurn(lists, { timeoutMs, window }) {
   const deadline = Date.now() + timeoutMs;
-  const seen = lists.map(() => ({ value: null, since: 0, changed: false }));
+  const seen = lists.map(({ previous }) => ({
+    value: null, since: 0, last: previous, snapshot: null, changes: new Map(),
+  }));
 
   for (;;) {
     for (let i = 0; i < lists.length; i += 1) {
-      const { read, previous } = lists[i];
+      const { read, previous, volatile } = lists[i];
+      const state = seen[i];
       let snapshot = EMPTY_LIST;
-      try { snapshot = await read(); } catch { /* mid navigation */ }
-      const keys = identityKeys(snapshot, previous.identity);
-      const fresh = !isPlaceholder(snapshot) && hasNewKeys(previous.keys, keys);
-      seen[i].changed = fresh || (snapshot.count === 0 && previous.count > 0);
-      const value = fresh ? JSON.stringify(keys) : null;
-      if (value !== seen[i].value) {
-        seen[i].value = value;
-        seen[i].since = Date.now();
-      } else if (value !== null && Date.now() - seen[i].since >= quietMs) {
-        return 'turned';
+      try { snapshot = await read(); } catch { /* mid navigation, or no rows at all */ }
+      for (const column of changedColumns(state.last, snapshot)) {
+        state.changes.set(column, (state.changes.get(column) || 0) + 1);
+        if (state.changes.get(column) > 1) volatile.add(column);
       }
+      state.last = snapshot;
+
+      let value = null;
+      if (snapshot.count === 0) {
+        value = 'emptied';
+      } else if (!isPlaceholder(snapshot)) {
+        const columns = identityColumns(previous, snapshot, volatile);
+        const keys = rowKeys(snapshot, columns);
+        if (hasNewKeys(rowKeys(previous, columns), keys)) value = JSON.stringify(keys);
+      }
+      if (value !== state.value) {
+        state.value = value;
+        state.since = Date.now();
+      }
+      state.snapshot = snapshot;
     }
-    if (Date.now() >= deadline) return seen.some((s) => s.changed) ? 'turned' : 'unchanged';
-    await sleep(pollInterval(quietMs));
+
+    const now = Date.now();
+    const held = (state) => state.value !== null && now - state.since >= window();
+    // An empty list may just be between two pages, so it only counts once time is up.
+    const turned = seen.some((s) => held(s) && s.value !== 'emptied');
+    if (turned || now >= deadline) {
+      return { turned: turned || seen.some(held), snapshots: seen.map((s) => s.snapshot) };
+    }
+    await sleep(pollInterval(window()));
   }
 }
 
@@ -291,9 +425,8 @@ module.exports = {
   waitForQuiet,
   readList,
   isPlaceholder,
-  chooseIdentity,
-  identityKeys,
-  isSameListExtended,
+  observeVolatile,
+  resumeList,
   waitForSteadyList,
   waitForPageTurn,
   elementText,

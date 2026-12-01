@@ -25,7 +25,7 @@ async function run(flow, options = {}) {
 }
 
 // The real-world shape: repeat > foreach over tbody rows with extracts, then Next.
-function tableFlow(query, { times = 10, settleMs = 4000 } = {}) {
+function tableFlow(query, { times = 10, settleMs = 4000, allowNoopAdvance = false } = {}) {
   return {
     siteId: 'fixture-ticking',
     startUrl: `${fixtureUrl('index.html')}?${query}`,
@@ -33,6 +33,7 @@ function tableFlow(query, { times = 10, settleMs = 4000 } = {}) {
       kind: 'repeat',
       times,
       untilGone: '#next1',
+      allowNoopAdvance,
       settle: { selector: 'tbody', timeoutMs: settleMs },
       body: [
         {
@@ -84,7 +85,7 @@ test('Next that never changes the rows while still enabled is a step error', asy
 });
 
 test('an enabled-but-inert Next on the final page, after real turns, ends with a warning', async () => {
-  const stats = await run(tableFlow('mode=noop&pages=3&delay=100&tick=300', { settleMs: 900 }));
+  const stats = await run(tableFlow('mode=noop&pages=3&delay=100&tick=300', { settleMs: 900, allowNoopAdvance: true }));
   assert.deepStrictEqual(names(stats), allNames(3));
   assert.deepStrictEqual(stats.errors, []);
   assert.strictEqual(warningsOf(stats, 'advance-no-op').length, 1, JSON.stringify(stats.warnings));
@@ -106,7 +107,7 @@ test('hitting the limit exactly on the last page is not truncated', async () => 
 
 test('a hand-edited untilGone that differs from the clicked selector still waits for the turn', async () => {
   // 'noop' keeps the button enabled: an unlinked untilGone cannot skip a disabled click.
-  const flow = tableFlow('mode=noop&pages=3&delay=1200&tick=300', { settleMs: 2500 });
+  const flow = tableFlow('mode=noop&pages=3&delay=1200&tick=300', { settleMs: 2500, allowNoopAdvance: true });
   flow.steps[0].untilGone = 'button#next1';
   const stats = await run(flow);
   assert.deepStrictEqual(names(stats), allNames(3));

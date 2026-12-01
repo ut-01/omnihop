@@ -712,6 +712,8 @@ function loadConfig({
   const config = deepClone(DEFAULTS);
   const layers = ['defaults'];
   const warnings = [];
+  // Left unset until after the layers, to know whether one of them chose it.
+  config.delays.minMs = undefined;
 
   // Layer 2 - omnihop.config.json.
   const explicitPath = configPath || (env && env[ENV_CONFIG_PATH]) || null;
@@ -758,6 +760,13 @@ function loadConfig({
   if (cliOverrides) {
     mergeLayer(config, cliOverrides, 'command line');
     if (!layers.includes('cli')) layers.push('cli');
+  }
+
+  // Nobody asked for a minimum delay, so lowering only the maximum takes it down too
+  // rather than failing on a default the user never set.
+  if (config.delays.minMs === undefined) {
+    const { maxMs } = config.delays;
+    config.delays.minMs = Number.isFinite(maxMs) ? Math.min(DEFAULTS.delays.minMs, maxMs) : DEFAULTS.delays.minMs;
   }
 
   validate(config);

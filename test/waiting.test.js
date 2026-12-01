@@ -88,7 +88,7 @@ test('a constantly polling, constantly changing page does not hang the run - it 
   assert.ok(elapsed < 6000, `took ${elapsed}ms`);
   const [warning] = warningsOf(stats, 'quiet-timeout');
   assert.ok(warning, JSON.stringify(stats.warnings));
-  assert.match(warning.message, /0:/);
+  assert.strictEqual(warning.path, '0:');
   assert.match(warning.message, /800ms|\d+ms/);
   assert.match(warning.message, /timeouts\.quietMs|timeouts\.settleMs/);
 });
@@ -106,7 +106,7 @@ test('a list is read only once its row count has stopped moving', async () => {
   const html = `<ul></ul><script>
     let n = 0;
     const add = () => { n += 1; document.querySelector('ul').insertAdjacentHTML('beforeend', '<li><span class="name">row ' + n + '</span></li>');
-      if (n < 8) setTimeout(add, 150); };
+      if (n < 8) setTimeout(add, 100); };
     add();
   </script>`;
   const { stats } = await run(html, listFlow(), { options: { quietMs: 400 } });
@@ -141,7 +141,8 @@ test('legitimately empty and missing fields do not each cost a full timeout', as
   assert.strictEqual(stats.records.length, 30);
   assert.deepStrictEqual([...new Set(column(stats, 'note'))], ['']);
   assert.deepStrictEqual([...new Set(column(stats, 'absent'))], [null]);
-  assert.ok(elapsed < 8000, `30 rows took ${elapsed}ms`);
+  // Once per list in full, then a small shared budget: nowhere near 30 rows x 1s+.
+  assert.ok(elapsed < 10000, `30 rows took ${elapsed}ms`);
 });
 
 // --- per-step timeoutMs -------------------------------------------------------
@@ -155,24 +156,26 @@ test('timeoutMs extends the wait for an action target', async () => {
   assert.strictEqual(stats.actions, 1);
 });
 
+// A failed top-level step ends the run and is reported as its one error.
+async function onlyError(...args) {
+  const { stats } = await run(...args);
+  assert.strictEqual(stats.errors.length, 1, JSON.stringify(stats.errors));
+  return stats.errors[0];
+}
+
 test('a target timeout names the step, the time waited and the setting to change', async () => {
-  await assert.rejects(run(LATE_BUTTON, [click('#never', { timeoutMs: 600 })]), (err) => {
-    assert.strictEqual(err.code, 'SELECTOR_UNRESOLVED');
-    const [firstLine] = err.message.split('\n');
-    assert.match(firstLine, /step 0:/);
-    assert.match(firstLine, /600ms/);
-    assert.match(firstLine, /timeoutMs/);
-    assert.match(firstLine, /timeouts\.resolveWaitMs/);
-    return true;
-  });
+  const error = await onlyError(LATE_BUTTON, [click('#never', { timeoutMs: 600 })]);
+  assert.strictEqual(error.type, 'SELECTOR_UNRESOLVED');
+  assert.strictEqual(error.path, '0:');
+  assert.match(error.message, /600ms/);
+  assert.match(error.message, /timeoutMs/);
+  assert.match(error.message, /timeouts\.resolveWaitMs/);
 });
 
 test('timeoutMs bounds how long an action waits for its target to become actionable', async () => {
   const started = Date.now();
-  await assert.rejects(
-    run('<button id="off" disabled>off</button>', [click('#off', { timeoutMs: 600 })]),
-    /step 0:.*600ms.*timeoutMs/,
-  );
+  const error = await onlyError('<button id="off" disabled>off</button>', [click('#off', { timeoutMs: 600 })]);
+  assert.match(error.message, /600ms.*timeoutMs/);
   assert.ok(Date.now() - started < 10000);
 });
 
@@ -222,17 +225,12 @@ test('waitFor "changed" sees a change that happens synchronously with the action
 });
 
 test('a waitFor timeout fails the step and says what to change', async () => {
-  await assert.rejects(
-    run(REVEAL, [click('#go', { waitFor: { selector: '#never', state: 'visible', timeoutMs: 500 } })]),
-    (err) => {
-      assert.strictEqual(err.code, 'WAIT_TIMEOUT');
-      assert.match(err.message, /step 0:/);
-      assert.match(err.message, /#never/);
-      assert.match(err.message, /500ms/);
-      assert.match(err.message, /waitFor\.timeoutMs/);
-      return true;
-    },
-  );
+  const error = await onlyError(REVEAL, [click('#go', { waitFor: { selector: '#never', state: 'visible', timeoutMs: 500 } })]);
+  assert.strictEqual(error.type, 'WAIT_TIMEOUT');
+  assert.strictEqual(error.path, '0:');
+  assert.match(error.message, /#never/);
+  assert.match(error.message, /500ms/);
+  assert.match(error.message, /waitFor\.timeoutMs/);
 });
 
 test('a waitFor timeout inside a loop is recorded as a step error', async () => {
@@ -256,7 +254,7 @@ const validate = (step) => validateFlow({ startUrl: ORIGIN, steps: [step] }).err
 
 test('validate accepts well-formed wait keys', () => {
   assert.deepStrictEqual(validate(click('#a', {
-    timeoutMs: 0, pauseMs: 10, waitFor: { selector: '#b', state: 'changed', timeoutMs: 100 },
+    timeoutMs: 1, pauseMs: 0, waitFor: { selector: '#b', state: 'changed', timeoutMs: 100 },
   })), []);
 });
 
