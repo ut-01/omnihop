@@ -58,7 +58,11 @@ const EXIT_CODE = {
 // The longest one replay may take before it is stopped (timeouts.runMs).
 const MAX_RUN_MS = 60 * 60 * 1000;
 
+// How long to wait before loading a page again after a transient failure.
+const LOAD_RETRY_DELAY_MS = 2000;
+
 module.exports = {
+  LOAD_RETRY_DELAY_MS,
   MAX_RUN_MS,
   MARKER_PREFIX,
   CHROMIUM_ARGS,

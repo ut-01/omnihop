@@ -34,10 +34,19 @@ const PAGES = {
 };
 
 let server;
+const hits = {};
 let base;
 let browser;
 test.before(async () => {
   server = http.createServer((request, response) => {
+    if (request.url.startsWith('/flaky/')) {
+      const key = request.url;
+      hits[key] = (hits[key] || 0) + 1;
+      const ok = key === '/flaky/recovers' && hits[key] > 2;
+      if (key === '/flaky/drops' && hits[key] === 1) return request.socket.destroy();
+      response.writeHead(ok || key === '/flaky/drops' ? 200 : 503, { 'content-type': 'text/html' });
+      return response.end(ok || key === '/flaky/drops' ? '<button>Stay</button>' : 'busy');
+    }
     if (request.url === '/file') {
       response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' });
       return response.end('a,b\n1,2\n');
@@ -261,4 +270,26 @@ test('a frozen page is stopped at the time limit, publishing nothing', async () 
   assert.match(result.stats.aborted, /took longer than 4000ms/);
   assert.ok(Date.now() - started < 30000, `took ${Date.now() - started}ms`);
   assert.ok(!fs.existsSync(path.join(dir, '.run.lock')), 'the site lock is released');
+});
+
+test('a page that is briefly unavailable is loaded again', async () => {
+  const { stats } = await replay(flowFor('/flaky/recovers', [click('Stay')]), { retryDelayMs: 10 });
+  assert.deepStrictEqual(stats.errors, []);
+  assert.deepStrictEqual(types(stats.warnings), ['page-retry', 'page-retry']);
+});
+
+test('a dropped connection is retried', async () => {
+  const { stats } = await replay(flowFor('/flaky/drops', [click('Stay')]), { retryDelayMs: 10 });
+  assert.deepStrictEqual(stats.errors, []);
+  assert.ok(hits['/flaky/drops'] >= 2);
+});
+
+test('a page that stays unavailable is named as the reason', async () => {
+  const { stats } = await replay(
+    flowFor('/flaky/down', [click('Stay', { timeoutMs: 300 })]),
+    { retryDelayMs: 10 },
+  );
+  assert.strictEqual(hits['/flaky/down'], 3);
+  assert.deepStrictEqual(types(stats.warnings), ['page-retry', 'page-retry', 'page-error-status']);
+  assert.strictEqual(stats.errors.length, 1);
 });

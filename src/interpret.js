@@ -50,6 +50,7 @@ const {
   LATER_FIELD_WAIT_MS,
   LATER_FIELD_BUDGET_MS,
   MAX_RUN_MS,
+  LOAD_RETRY_DELAY_MS,
   ACTIVITY_GRACE_MS,
   DOM_QUIET_MS,
   ITEM_QUIET_MS,
@@ -419,6 +420,40 @@ async function revealByHover(scope, selectors) {
   return false;
 }
 
+// Failures that are about the moment rather than the flow: the network (a machine just
+// woken for a scheduled run), or a server that is briefly overloaded.
+const TRANSIENT_NETWORK = /net::ERR_(CONNECTION_\w+|TIMED_OUT|NETWORK_\w+|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_\w+|QUIC_\w+)/;
+const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
+const LOAD_ATTEMPTS = 3;
+
+// Runs `load` (a goto), trying again after a transient failure. A page that still answers
+// with an error status is handed on - some sites answer so with a page that works - but
+// said, so that the missing elements that follow are not read as a changed site.
+async function loadWithRetry(ctx, url, load) {
+  for (let attempt = 1; ; attempt += 1) {
+    let problem;
+    try {
+      const status = (await load())?.status();
+      if (!TRANSIENT_STATUS.has(status)) return;
+      problem = `answered HTTP ${status}`;
+      if (attempt === LOAD_ATTEMPTS) {
+        note(ctx, 'warnings', {
+          type: 'page-error-status',
+          message: `${url} still ${problem} after ${attempt} attempts; steps that fail from here are likely due to that`,
+        });
+        return;
+      }
+    } catch (err) {
+      // A timeout is not one: it has waited already.
+      if (!TRANSIENT_NETWORK.test(err.message) || attempt === LOAD_ATTEMPTS) throw err;
+      problem = `failed (${err.message.split('\n')[0]})`;
+    }
+    note(ctx, 'warnings', { type: 'page-retry', message: `${url} ${problem}; trying again` });
+    // Longer each time.
+    await sleep(ctx.opts.retryDelayMs * (2 * attempt - 1));
+  }
+}
+
 // A click that opened a new tab when recorded. The new tab's address is opened in the page
 // the flow is already on, so every later step (and a recorded return) works on one page.
 async function followNewTab(ctx, step, page, popupPromise) {
@@ -436,9 +471,10 @@ async function followNewTab(ctx, step, page, popupPromise) {
     throw err;
   }
   try {
-    await gotoAllowed(page, url, {
-      security: ctx.opts.security, fromUrl: page.url(), waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
-    });
+    const fromUrl = page.url();
+    await loadWithRetry(ctx, url, () => gotoAllowed(page, url, {
+      security: ctx.opts.security, fromUrl, waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
+    }));
   } catch (err) {
     throw explainNavigation(err, step, 'open-new-tab', url);
   }
@@ -464,9 +500,10 @@ async function runAction(step, ctx) {
       if (ctx.page.url() === action.url) return;
       const mark = await waits.markActivity(ctx.activity, ctx.page);
       try {
-        await gotoAllowed(ctx.page, action.url, {
-          security: ctx.opts.security, fromUrl: ctx.page.url(), waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
-        });
+        const fromUrl = ctx.page.url();
+        await loadWithRetry(ctx, action.url, () => gotoAllowed(ctx.page, action.url, {
+          security: ctx.opts.security, fromUrl, waitUntil: 'domcontentloaded', timeout: step.timeoutMs,
+        }));
       } catch (err) {
         throw explainNavigation(err, step, 'navigate', action.url);
       }
@@ -580,7 +617,7 @@ async function runAction(step, ctx) {
       const mark = await waits.markActivity(ctx.activity, tab);
       let loaded = false;
       try {
-        await tab.goto(link.url, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs });
+        await loadWithRetry(ctx, link.url, () => tab.goto(link.url, { waitUntil: 'domcontentloaded', timeout: step.timeoutMs }));
         loaded = true;
       } catch (err) {
         // Anything but a timeout (a download, an aborted redirect) is left to the steps
@@ -1639,6 +1676,7 @@ async function runFlow(flow, options = {}) {
     // The longest the whole run may take; 0 for no limit.
     maxRunMs: options.maxRunMs ?? MAX_RUN_MS,
     startedAt: Date.now(),
+    retryDelayMs: options.retryDelayMs ?? LOAD_RETRY_DELAY_MS,
     maxHandlerCalls: resolveMaxCalls(options.maxHandlerCalls),
   };
   // Errors a handler leaves behind, which would otherwise end the process.
@@ -1698,7 +1736,9 @@ async function runFlow(flow, options = {}) {
       onWarning: (warning) => note({ stats, opts, path: warning.path ?? '' }, 'warnings', warning),
     });
     if (flow.startUrl) {
-      await gotoAllowed(page, flow.startUrl, { security: opts.security, startUrl: true, waitUntil: 'domcontentloaded' });
+      await loadWithRetry({ stats, opts, path: '' }, flow.startUrl, () => gotoAllowed(page, flow.startUrl, {
+        security: opts.security, startUrl: true, waitUntil: 'domcontentloaded',
+      }));
     }
     const ctx = { page, item: null, stats, opts, activity, events, path: '' };
     try {

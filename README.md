@@ -389,6 +389,9 @@ Flows that only visit `http` and `https` pages and use no placeholders need no c
 - When a step fails inside a loop, a screenshot and the page's HTML are saved in
   `sites/<id>/failures/`.
 
+A page that fails to load because of the network, or answers 429, 502, 503 or 504, is tried
+up to three times, with a `page-retry` warning.
+
 ## Output files
 
 By default, data goes to `sites/<id>/output.csv`. Nothing is written if the flow saves no

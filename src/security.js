@@ -112,8 +112,9 @@ function assertLanded(url, { security, fromUrl }) {
 // or `fromUrl` says where the URL came from (see assertNavigationAllowed).
 async function gotoAllowed(page, url, { security, fromUrl, startUrl, ...options } = {}) {
   const target = assertNavigationAllowed(url, { security, fromUrl, startUrl });
-  await page.goto(target, options);
+  const response = await page.goto(target, options);
   assertLanded(page.url(), { security, fromUrl: target });
+  return response;
 }
 
 module.exports = { resolveSecurity, inspectFlow, assertPreflight, assertLanded, gotoAllowed };
