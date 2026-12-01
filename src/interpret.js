@@ -920,6 +920,7 @@ async function runForeach(step, ctx) {
     quietMs: ctx.opts.quietMs,
     timeoutMs: listBudget,
     expectedCount: step.expectedCount,
+    usualCount: nested ? undefined : ctx.foreachProgress?.get(step)?.snapshot.count,
     window: () => listWindow(ctx, { nested }),
     known: nested ? undefined : ctx.known?.get(step),
     observe: (before, after) => waits.observeVolatile(before, after, volatile),

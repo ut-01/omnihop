@@ -175,16 +175,17 @@ function isPlaceholder({ count, rows, columns }) {
 //
 // Steady = not a placeholder, and either count and field values unchanged for the quiet
 // window, or the count alone unchanged for three times that (live data that never stops
-// ticking). A list SHORTER than expected is probably still filling in, so it must hold
-// for three times quietMs; a longer one for twice the window.
+// ticking). A list SHORTER than expected - than recorded, or than the previous page when
+// nothing was recorded - is probably still filling in, so it must hold for three times
+// quietMs; one longer than recorded for twice the window.
 //
 // `known` is the snapshot a page turn has just watched hold steady: reading the same
 // thing again needs no second wait.
-async function waitForSteadyList(read, { quietMs, timeoutMs, expectedCount, window, known, observe }) {
+async function waitForSteadyList(read, { quietMs, timeoutMs, expectedCount, usualCount, window, known, observe }) {
   const signature = (s) => JSON.stringify([s.count, s.columns.length ? s.columns : s.rows]);
   const deadline = Date.now() + timeoutMs;
   let current = await read(true);
-  const short = (s) => !!expectedCount && s.count < expectedCount;
+  const short = (s) => s.count < (expectedCount || usualCount || 0);
   if (known && !short(current.snapshot) && signature(known) === signature(current.snapshot)) {
     return { ...current, steady: true };
   }

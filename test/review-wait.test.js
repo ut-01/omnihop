@@ -234,6 +234,18 @@ test('a list shorter than expectedCount is given longer to fill', async () => {
   assert.strictEqual(stats.records.length, 12);
 });
 
+test('a next page shorter than the last one is given longer to stream in, without expectedCount', async () => {
+  const html = spa({
+    row: NAME_ROW,
+    size: 12,
+    turn: `if (page >= 2) return; const p = ++page; list.innerHTML = ''; let n = 0;
+      const add = () => { rows(p, n, n + 4); n += 4; if (n < 12) setTimeout(add, 500); else if (p === 2) next.disabled = true; }; add();`,
+  });
+  const { stats } = await run(html, [paged(each([ex('name')]))]);
+  assert.deepStrictEqual(column(stats, 'name'), NAMES(3, 12));
+  assert.deepStrictEqual(stats.errors, []);
+});
+
 // --- 10: top-level step errors ------------------------------------------------
 
 test('a failing top-level step is reported in the stats and stops the run', async () => {
