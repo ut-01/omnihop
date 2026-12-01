@@ -259,11 +259,16 @@ handler prints or sends itself.
 
 ### Passwords and other secrets
 
-Everything you type while recording is saved as plain text in `flow.json` and in
-`last-recording.actions.json`. For a typed value you want to keep out of the file, replace
-it in `flow.json` with `{{env:NAME}}`. At replay time the value is read from the
-environment variable `NAME`, and the run stops early if it is missing. Remember that the
-raw recording file still holds the original text.
+Everything you type while recording, passwords included, is saved in `flow.json` and in
+`last-recording.actions.json` as plain text. For a typed value you want to keep out of the
+file, replace it in `flow.json` with `{{env:NAME}}`. At replay time the value is read from
+the environment variable `NAME`, and the run stops early if it is missing. The raw
+recording file still holds the original text: delete it once you no longer need it, or keep
+it private. `record` lists the steps that typed a password.
+
+`flow.js`, the readable copy, shows `********` instead of a literal password, and is
+rewritten by `verify`, `play` and `emit`. A password field is recognised when it is
+recorded; for older recordings and hand-written steps, by its selector.
 
 A flow file alone cannot decide where a secret is sent. Each secret must also be approved,
 in `~/.omnihop/security.json` or in a file given with `--security=<path>`:
@@ -282,6 +287,9 @@ in `~/.omnihop/security.json` or in a file given with `--security=<path>`:
 
 - A plain address allows the secret to be typed only into password fields on that site.
 - `{ "origin": ..., "anyField": true }` allows any field on that site.
+- When a flow uses a secret that is not approved for any site, the refusal prints one
+  complete object to paste, keeping the approvals you already have. Its site is a guess
+  taken from `startUrl`, so check it.
 - Local `file:` pages work only if `allowFileUrls` is `true` and the flow's `startUrl` is
   also a `file:` address.
 
@@ -299,8 +307,9 @@ reports the same problems. Replay also checks every page it is sent to (`startUr
 exit code `16` and writes no data.
 
 Once a secret has been typed, omnihop replaces it with `[redacted:NAME]` in saved rows,
-reports, messages and logs, in the usual encodings, and no longer saves failure
-screenshots or HTML. A flow that uses secrets and replays with a saved browser profile is
+reports, messages and logs, in the usual encodings and in any letter case, and no longer
+saves failure screenshots or HTML. The run says how many cells were replaced, and warns
+about a secret shorter than 6 characters, which also matches ordinary text. A flow that uses secrets and replays with a saved browser profile is
 treated that way from the start. This cannot catch every form a website might turn a value
 into, so only approve sites you trust.
 
@@ -355,7 +364,8 @@ fields or finds no rows.
 
 With `output.mode` set to `append`, rows from every run are collected in
 `output.records.jsonl` and the output file shows all of them. Set `output.dedupeKey` to the
-field names that identify a row, so a newer copy replaces the older one.
+field names that identify a row, so a newer copy replaces the older one. A row with a
+redacted secret in one of those fields is only replaced by an identical row.
 
 ## Detecting problems
 
@@ -468,12 +478,17 @@ the first time they are used.
 
 - A newly recorded flow is marked with `profileVersion`, which lets replay use the saved
   profile. A flow without it (recorded before this, or with `profile.persist` off)
-  replays in a fresh browser. To use the saved profile anyway, record it again, pass
+  replays in a fresh browser. omnihop says so when there is a saved profile, or the flow
+  types into a form. To use the saved profile anyway, record it again, pass
   `--use-saved-profile`, or set `profile.reuseForUnstamped`.
 - The check right after recording runs on a temporary copy of the profile as it was
   before you started, so the steps that log in or close a banner still work there.
-- On later replays you are already logged in, so those steps may find nothing. Add
-  `"optional": true` to them in `flow.json`, or set `profile.persist` to `false`.
+- On later replays you are already logged in, so those steps may find nothing. After that
+  check, `record` opens the start page with a copy of the saved profile and lists the steps
+  that will fail there (only those before the first step it still finds). Add
+  `"optional": true` to them in `flow.json`; omnihop does not do it for you, because a
+  skipped login step is only a warning. Or set `"profile": { "persist": false }` in
+  `omnihop.config.json` or `~/.omnihop/config.json`.
 - Cookies that a website sets to expire when the browser closes are not kept.
 - `--clear-tracking` and `profile.clearTracking` apply to recording only. A replay never
   deletes your logins. Only a folder omnihop created (or an empty one) is ever wiped, and
@@ -567,6 +582,7 @@ Information reaches omnihop in three ways:
 | `src/config.js` | Settings |
 | `src/security.js`, `src/policy.js`, `src/secrets.js` | What replay may visit and type, and redaction |
 | `src/emit.js` | Writes the readable `flow.js` |
+| `src/saved-profile.js` | After recording, finds the steps a saved login would break |
 
 Files kept for each site in `sites/<id>/`: `flow.json`, `flow.js`,
 `last-recording.actions.json` (the raw recording), `fingerprint.json` and `history.jsonl`

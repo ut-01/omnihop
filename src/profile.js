@@ -308,6 +308,7 @@ module.exports = {
   copyProfile,
   legacyTempDirs,
   legacyProfileDir,
+  findLegacyProfiles,
   browserHolding,
   migrateLegacyProfile,
 };

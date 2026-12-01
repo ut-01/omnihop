@@ -26,6 +26,15 @@ const DEFAULT_FILL_TIMEOUT_MS = 30000;
 const RETRY_PAUSE_MS = 50;
 // Shorter lines of a multi-line secret are too likely to be ordinary text.
 const MIN_LINE_LENGTH = 8;
+// A shorter secret matches ordinary text, and is worth a warning.
+const SHORT_SECRET_LENGTH = 6;
+
+// Lower case one UTF-16 unit at a time, so that positions in the result are positions in
+// the original (a few characters have a longer lower case, and are left alone).
+const foldCase = (text) => text.replace(/[A-Z]|[^\x00-\x7f]/g, (character) => {
+  const lower = character.toLowerCase();
+  return lower.length === 1 ? lower : character;
+});
 
 const isMalformed = (text) => MALFORMED.test(text.replace(PLACEHOLDER, '\u0000'));
 
@@ -124,9 +133,13 @@ function secretForms(value) {
 // One pass over the original text: overlapping matches are merged, so no fragment of a
 // second secret survives and a label is never rewritten.
 function redactText(text, forms) {
+  if (!forms.size) return text;
   const spans = [];
-  for (const [form, name] of forms) {
-    for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+  // A site may show a user name or a token in another case than it was typed in.
+  const folded = foldCase(text);
+  for (const [exact, name] of forms) {
+    const form = foldCase(exact);
+    for (let at = folded.indexOf(form); at !== -1; at = folded.indexOf(form, at + 1)) {
       spans.push({ start: at, end: at + form.length, name });
     }
   }
@@ -209,9 +222,11 @@ function redactForLog(value) {
 // One per run. Values live only in this closure, so printing the registry shows none.
 function createSecretRegistry() {
   const forms = new Map();
+  const short = new Set();
   return Object.freeze({
     add(name, value) {
       if (typeof value !== 'string' || !value) return;
+      if (value.length < SHORT_SECRET_LENGTH) short.add(name);
       for (const form of secretForms(value)) {
         forms.set(form, name);
         processForms.set(form, name);
@@ -223,6 +238,7 @@ function createSecretRegistry() {
     // A screenshot cannot be redacted, and page HTML can re-encode a value in ways no
     // list covers: once a secret has been used, capture neither.
     canCaptureArtifacts: () => forms.size === 0,
+    shortNames: () => [...short],
     redactString: (text) => redactText(String(text), forms),
     redactHtml: (html) => redactText(String(html), forms),
     redactDeep: (value) => redactValue(value, forms),
@@ -333,6 +349,7 @@ async function fillWithSecrets(locator, text, {
 }
 
 module.exports = {
+  SHORT_SECRET_LENGTH,
   resolveSecrets,
   findSecretRefs,
   resolveApprovedSecrets,

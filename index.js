@@ -21,7 +21,8 @@ const path = require('path');
 const { recordSite, sitePaths: sitePathsFor, countSteps } = require('./src/record');
 const { verifyFlow } = require('./src/verify');
 const { runFlow } = require('./src/interpret');
-const { emitFlow } = require('./src/emit');
+const { emitFlow, refreshFlowView } = require('./src/emit');
+const { reportSavedProfileSteps } = require('./src/saved-profile');
 const { openOutput, guardOutput, finishPlay, finishVerify, acceptBaseline, resetBaseline } = require('./src/post-run');
 const drift = require('./src/drift');
 const { probeRequiresHeaded } = require('./src/headless-probe');
@@ -192,7 +193,7 @@ async function record(options = {}) {
     : await ensureDisplay({ mode: config.display.mode, screen: config.display.screen });
   const snapshot = makeSnapshot();
   try {
-    const { flow, paths, warnings, savedProfile } = await recordSite({
+    const { flow, paths, warnings, savedProfile, profileDir } = await recordSite({
       snapshotTo: snapshot.dir,
       siteId,
       url,
@@ -242,7 +243,13 @@ async function record(options = {}) {
 
     fs.writeFileSync(emittedPath, emitFlow(flow));
 
-    return { flow, paths, warnings, verified: verifyResult.ok, verify: verifyResult, emittedPath };
+    const savedProfileSteps = await reportSavedProfileSteps(flow, {
+      siteId, profileDir, security, headless: options.headless ?? false, ...runFlowOptionsFrom(config),
+    });
+
+    return {
+      flow, paths, warnings, verified: verifyResult.ok, verify: verifyResult, emittedPath, savedProfileSteps,
+    };
   } finally {
     snapshot.remove();
     displayHandle.dispose();
@@ -266,6 +273,7 @@ async function verify(options = {}) {
   setLogSiteId(siteId);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = readFlowFile(resolvedSitesDir, siteId);
+  refreshFlowView(sitePathsFor(siteId, resolvedSitesDir).dir);
 
   // Loaded AFTER the flow so flow.json's own `config` key takes part as the flow.config
   // layer, one step under the caller's own options - same precedence cli.js uses.
@@ -304,7 +312,9 @@ async function verify(options = {}) {
       ...output.runOptions,
     }));
 
-    return { ...result, ...finishVerify({ siteId, siteDir: paths.dir, result, output, startedAt, runStart }) };
+    const finished = finishVerify({ siteId, siteDir: paths.dir, result, output, startedAt, runStart });
+    refreshFlowView(paths.dir);
+    return { ...result, ...finished };
   } finally {
     displayHandle.dispose();
   }
@@ -327,6 +337,7 @@ async function play(options = {}) {
   setLogSiteId(siteId);
   const resolvedSitesDir = resolveSitesDir(config);
   const flow = readFlowFile(resolvedSitesDir, siteId);
+  refreshFlowView(sitePathsFor(siteId, resolvedSitesDir).dir);
   const configWithFlow = loadConfig({ cwd: process.cwd(), flow, cliOverrides: configOverridesFrom(options) });
   setLogFormat(configWithFlow.log.format);
   const security = resolveSecurity(options);

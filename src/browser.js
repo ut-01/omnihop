@@ -41,14 +41,16 @@ const { acquireLock } = require('./files');
 const { logInfo, logWarn } = require('./log');
 const {
   clearTrackingData, expandHome, defaultProfileDir, assertNoCaseVariant, claimProfile,
-  copyProfile, browserHolding, migrateLegacyProfile,
+  copyProfile, browserHolding, migrateLegacyProfile, findLegacyProfiles,
 } = require('./profile');
+const { walkSteps } = require('./steps');
 
 const PROFILE_VERSION = 1;
 const PROFILE_IN_USE = /ProcessSingleton|SingletonLock|profile (appears to be|is already) in use|existing browser session/i;
 const SAVED_PROFILE_HINT = 'a step failed while replaying with the saved browser profile: a step that logged '
-  + 'in or closed a banner may find nothing to act on now. Add "optional": true to that step in flow.json, '
-  + 'or set profile.persist=false to replay without saved state.';
+  + 'in or closed a banner may find nothing to act on now. Add "optional": true to that step in flow.json. '
+  + 'Or set profile.persist=false to replay without saved state: put "profile": { "persist": false } in '
+  + 'omnihop.config.json (this project) or in ~/.omnihop/config.json (every project); flow.json cannot set it.';
 
 const absolute = (value) => path.resolve(expandHome(value));
 
@@ -60,10 +62,19 @@ function profileFor({ siteId, userDataDir, profile = {} }) {
   return defaultProfileDir(siteId);
 }
 
+function fillsAnything(steps) {
+  let fills = false;
+  walkSteps(steps, (step) => { fills ||= step.action?.name === 'fill'; });
+  return fills;
+}
+
 // The profile settings a replay of `flow` may use (see THE PROFILE above).
 function replayProfile(flow, { siteId, userDataDir, profile = {} }) {
   if (userDataDir || profile.reuseForUnstamped || flow.profileVersion >= PROFILE_VERSION) return profile;
-  if (profileFor({ siteId, profile })) {
+  const saved = profileFor({ siteId, profile });
+  // Worth saying only if there is state this run is leaving unused, or a form it fills.
+  if (saved && (fillsAnything(flow.steps) || fs.existsSync(saved)
+    || (!profile.dir && findLegacyProfiles(siteId).length))) {
     logWarn('this flow has no profileVersion (it was recorded for a fresh browser), so it replays without '
       + 'saved logins. Record it again, or pass --use-saved-profile '
       + '(profile.reuseForUnstamped in ~/.omnihop/config.json).');

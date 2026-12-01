@@ -222,6 +222,7 @@ function cleanAction(action) {
   for (const key of ['url', 'text', 'key', 'clickCount', 'button', 'options', 'modifiers']) {
     if (action[key] !== undefined) out[key] = action[key];
   }
+  if (action.__password) out.password = true;
   return out;
 }
 
@@ -353,6 +354,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const stack = [{ kind: 'root', body: rootSteps }];
   const top = () => stack[stack.length - 1];
   let detectedStartUrl = startUrl || null;
+  let sawNavigation = false;
 
   for (const entry of actionLog) {
     const action = entry.action;
@@ -512,7 +514,15 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
     if (SESSION_ACTIONS.has(action.name)) continue;
 
     if (action.name === 'navigate') {
-      if (!detectedStartUrl) { detectedStartUrl = action.url; continue; }
+      // The first one is the recorder reaching the start page, under the URL a redirect
+      // ended on. A `startUrl` that was given wins: replay goes there and is redirected,
+      // or not, according to who it is logged in as by then.
+      const first = !sawNavigation;
+      sawNavigation = true;
+      if (!detectedStartUrl || (first && startUrl && !rootSteps.length)) {
+        detectedStartUrl ||= action.url;
+        continue;
+      }
       top().body.push({ kind: 'action', scope: 'page', selectors: [], action: cleanAction(action) });
       continue;
     }
