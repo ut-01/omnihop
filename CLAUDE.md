@@ -244,7 +244,7 @@ A flow.json may be somebody else's, so replay denies by default. Invariants:
 `repeat`, `foreach` and `if` nest arbitrarily around `action`, `extract`, `assert` and
 `call`. The `flow.json` schema reference lives in
 [sites/_template/README.md](sites/_template/README.md) and is worth reading before touching
-either file. `if` and `call` are hand-authored; the recorder produces neither.
+either file. `if` is hand-authored; the recorder produces `call` (the Function button) but not `if`.
 
 **Walk nested steps only through `src/steps.js`** (`childLists`, `walkSteps`,
 `inlineBranches`). A walker that recurses into `body` by hand silently misses `then`/`else`,
@@ -372,6 +372,25 @@ don't "simplify" them away):
   iterations. All are compared only for complete runs with the same `--times`.
 - A field extracted inside a branch is tallied in `stats.conditionalFields`, so
   `quality.js` judges it only on rows that took the branch (`emptyRate: null` if none did).
+
+### Fields of a page (`extract` with `scope: "page" | "detail"`)
+
+A "+ Field" pick outside the current item (`inItem: false`, page-level `selectors` from
+`parentCandidates`) becomes an `extract` step with `scope: 'page'`; the field row is shown
+whether or not "For each item" is open. `markDetailSteps` turns one recorded on the item's
+own page into `scope: 'detail'` (it must carry `__url` like any body step, and keeps its
+`selectors`). Invariants:
+
+- `runExtract` reads a page-scoped step from `pageAfter(step, ctx)`, never from the item. A
+  `detail` step with no open detail page writes null and warns; it must never fall back to
+  the list page, which would put another page's value on the row.
+- Page fields inside a foreach are not captured by `list-reader.js` (only item fields are:
+  `fieldSteps` vs `bodySteps` in `runForeach`); the copied-row path runs them live, and
+  `needsRow` does not pin the row for them.
+- Outside any foreach, `withPageRow` gives the flow (and each repeat iteration) one row of
+  its own, emitted even when a step failed, like a foreach row.
+- Drift does not watch them: their selector cannot be counted on whatever page the run ends
+  on. A vanished value is a null column, which the data checks judge.
 
 ### The "Check" button (assert)
 

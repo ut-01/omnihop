@@ -1176,7 +1176,8 @@ function installOverlay(config, html, css) {
 
   function updateFieldsVisibility() {
     const show = fState === 'body';
-    fieldsRow.hidden = !show;
+    // A value can be taken from any page, with or without a list.
+    fieldsRow.hidden = false;
     // Checks on a saved field, and leaving an item out, exist only inside an item.
     const fieldOption = shadow.querySelector('[data-pr="assert-type"] option[value="field"]');
     const skipOption = shadow.querySelector('[data-pr="assert-fail"] option[value="skip"]');
@@ -1187,10 +1188,6 @@ function installOverlay(config, html, css) {
       const fail = shadow.querySelector('[data-pr="assert-fail"]');
       if (type.value === 'field') { type.value = 'exists'; type.dispatchEvent(new Event('change')); }
       if (fail.value === 'skip') fail.value = 'fail';
-    }
-    if (!show) {
-      fieldCustomWrap.hidden = true;
-      fieldInput.value = '';
     }
     fitExtras();
   }
@@ -1205,34 +1202,46 @@ function installOverlay(config, html, css) {
   // SAME field.
   function armField(key) {
     fieldArmedKey = key;
-    say('Field "' + key + '": click the value for this item.\n\nThis click will not affect the site.' + CANCEL_HINT, null);
+    say('Field "' + key + '": click the value.\n\nInside an item it is saved for every item; anywhere else it is read from the page (or the item\'s own page).\n\nThis click will not affect the site.' + CANCEL_HINT, null);
     openPicker('Click the ' + key + ' value', {
-      // Up stops at the item root itself (relative selector '').
-      top: (raw) => (fItem && (raw === fItem || fItem.contains(raw)) ? fItem : null),
+      // Up stops at the item root itself (relative selector '') for a value inside the
+      // item; anywhere else it is a value of the page.
+      top: (raw) => (inCurrentItem(raw) ? fItem : document.body),
       preview: (raw) => raw,
       suggest: () => 0,
-      needsHelp: (raw) => !relativeCandidates(raw, fItem).length,
+      needsHelp: (raw) => (inCurrentItem(raw) ? !relativeCandidates(raw, fItem).length : !parentCandidates(raw).length),
       hiddenMatters: () => true,
       describe: (el) => {
+        const text = textOf(el);
+        const shown = text ? 'Value: ' + JSON.stringify(text) : 'This element has no text';
+        if (!inCurrentItem(el)) {
+          if (!parentCandidates(el).length) return { tone: 'bad', text: 'This element cannot be found reliably later. Try another one.', canUse: false };
+          return { tone: 'good', text: shown + ' (from the page)', canUse: true };
+        }
         const rel = relativeCandidates(el, fItem);
         if (!rel.length) return { tone: 'bad', text: 'Cannot be told apart from other elements in the item. Move up a level.', canUse: false };
-        const text = textOf(el);
-        return { tone: 'good', text: text ? 'Value: ' + JSON.stringify(text) : 'This element has no text', canUse: true };
+        return { tone: 'good', text: shown, canUse: true };
       },
       commit: (el) => onFieldPick(el),
     });
   }
 
+  // Inside the item being repeated (false on the item's own page, where there is no item).
+  const inCurrentItem = (el) => !!(fState === 'body' && fItem && fItem.isConnected && (el === fItem || fItem.contains(el)));
+
   function onFieldPick(el) {
-    if (!fItem) {
-      abandonPick({ quiet: true });
-      say('Lost track of the current item. Finish "For each item" and pick the list again.', 'bad');
+    if (!inCurrentItem(el)) {
+      const parents = parentCandidates(el);
+      if (!parents.length) {
+        say('That element cannot be found reliably later.\nTry a slightly different one.', 'bad');
+        armField(fieldArmedKey);
+        return;
+      }
+      const key = fieldArmedKey;
+      finishPick({ key, inItem: false, selectors: parents.map((p) => p.selector), tag: el.tagName.toLowerCase(), text: textOf(el) });
+      suggest(shadow.querySelector('[data-pr="fields-list"]'), [key]);
+      say('Saved "' + key + '" from the page: ' + JSON.stringify(textOf(el) || '').slice(0, 80), 'good');
       fieldArmedKey = null;
-      return;
-    }
-    if (el !== fItem && !fItem.contains(el)) {
-      say('That is not inside the current item.\nClick something inside that item.', 'bad');
-      armField(fieldArmedKey);
       return;
     }
     const rel = relativeCandidates(el, fItem);

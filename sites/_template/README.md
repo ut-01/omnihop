@@ -272,9 +272,18 @@ Seven step kinds, nestable:
   "to": "bottom" | "top" | "element",
   "selectors": ["#more"] }           // for "element"
 
-{ "kind": "extract",                 // only ever appears directly inside a foreach's body
+{ "kind": "extract",                 // a value inside a foreach's entry, or of a page (see "scope")
   "key": "Title",                    // whatever label you typed into "+ Field"
   "relativeSelectors": ["..."] }     // relative to the current entry; "" means the entry itself
+
+{ "kind": "extract",                 // a value of a page, not of an entry
+  "key": "Shop",
+  "scope": "page" | "detail",        // "detail": the page the entry's own click opened
+  "selectors": ["..."] }             // looked up on the whole page
+                                     // inside a foreach it is added to every row ("detail" only when
+                                     // the entry's page was opened, else null with a warning);
+                                     // outside a foreach the steps around it make one row of their own
+                                     // (per iteration of a repeat); not watched by drift detection
 
 { "kind": "assert",                  // hand-authored only - not produced by the recorder
   "scope": "page" | "item" | "detail",

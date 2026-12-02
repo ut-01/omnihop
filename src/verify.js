@@ -81,7 +81,8 @@ function auditShape(flow) {
           advisories.push(`${at}: pressing "${step.action.key}" on a ${roleOf(step.selectors[0])} looks like a stray keystroke - consider deleting this step`);
         }
       } else if (step.kind === 'extract') {
-        if (!step.relativeSelectors?.length) problems.push(`${at}: extract "${step.key}" has no selector candidates`);
+        const ofPage = step.scope === 'page' || step.scope === 'detail';
+        if (!(ofPage ? step.selectors : step.relativeSelectors)?.length) problems.push(`${at}: extract "${step.key}" has no selector candidates`);
       } else if (step.kind === 'assert') {
         const list = step.scope === 'item' ? step.relativeSelectors : step.selectors;
         if (!['url', 'field'].includes(step.check?.type) && !list?.length) problems.push(`${at}: assert has no selector candidates`);

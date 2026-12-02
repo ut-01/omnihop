@@ -69,7 +69,16 @@ Tips:
 
 While **For each item** is on, a **+ Field** button appears. Press it, type a column name
 (for example "Title" or "Price"), press Enter or **Add**, then click that value inside the
-current item. Each item becomes one row. Fields can only be picked inside an item.
+current item. Each item becomes one row.
+
+**+ Field** also works for a value that belongs to the page rather than to one item:
+
+- **On an item's own page:** inside **For each item**, open an item, press **+ Field** and click
+  the value on that page. Replay reads it from that item's page, once per item.
+- **Anywhere else on the page** (a shop name in the header): inside **For each item** the value
+  is added to every row.
+- **On a page with no list:** press **+ Field** without **For each item** and click the value.
+  The page gives one row. With **Repeat pages** on, each page gives one row.
 
 If a field cannot be found for some item, that cell is left empty. Rows that are empty in
 every column are dropped. If some items normally lack a field, add `"optional": true` to
@@ -434,9 +443,7 @@ up to three times, with a `page-retry` warning.
 
 ## What it does not do yet
 
-- Save fields from an item's own page, or from a page without a list: **+ Field** works
-  only on a list item.
-- Read lists inside embedded frames, or upload files.
+- Read lists or fields inside embedded frames, or upload files.
 
 `test/use-cases.test.js` lists the site patterns that are tested.
 

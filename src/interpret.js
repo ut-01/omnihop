@@ -818,32 +818,50 @@ function tallyReads(fieldReads, reads) {
   }
 }
 
+// A value of a page, not of the item being repeated.
+const isOfPage = (step) => step.kind === 'extract' && (step.scope === 'page' || step.scope === 'detail');
+
 // A field pick has nothing sensible to fail INTO - "the page changed and this field
 // is gone" is routine on a listing (a card without a location, a job with no posted
 // date), not a reason to abort a run that is otherwise working. So this never throws:
 // an unresolved candidate list writes null onto the row and is reported as a warning,
 // never as an error that counts against the consecutive-failure budget.
 async function runExtract(step, ctx) {
-  if (!ctx.item) {
+  // A value of a page (the item's own page, a single page) is read from the page, not from
+  // the item: inside a foreach it joins every row, outside one it joins the page's own row.
+  const ofPage = step.scope === 'page' || step.scope === 'detail';
+  if (!ofPage && !ctx.item) {
     // Malformed flow (extract outside any foreach) - ir.js never produces this, but a
     // hand-edited flow.json could. Still don't throw; there's simply nothing to read.
     if (ctx.record) ctx.record[step.key] = null;
     note(ctx, 'warnings', { type: 'extract-outside-foreach', message: `field "${step.key}" is not inside a foreach; writing null` });
     return;
   }
-
-  const selectors = step.relativeSelectors && step.relativeSelectors.length ? step.relativeSelectors : [''];
+  // The item's own page is only the one to read when it was opened: reading the list page
+  // instead would put another page's value on the row without a sign.
+  const detailMissing = step.scope === 'detail' && !(ctx.detailRef?.page && !ctx.detailRef.page.isClosed());
+  if (detailMissing) {
+    if (ctx.record) ctx.record[step.key] = null;
+    if (ctx.reads) ctx.reads[step.key] = { unresolved: true };
+    note(ctx, 'warnings', { type: 'extract-unresolved', message: `field "${step.key}" is on the item's own page, which was not opened; writing null` });
+    ctx.stats.steps.push({ path: ctx.path, kind: 'extract', key: step.key, status: 'null' });
+    return;
+  }
+  const root = ofPage ? pageAfter(step, ctx) : ctx.item;
+  const selectors = ofPage
+    ? step.selectors || []
+    : step.relativeSelectors && step.relativeSelectors.length ? step.relativeSelectors : [''];
 
   // Per list (see runForeach): which fields have already been waited for, per kind.
   ctx.applied?.add(step.key);
-  const { missing, blank } = ctx.fieldState;
+  const { missing, blank } = ctx.fieldState ?? (ctx.fieldState = { missing: new Map(), blank: new Map() });
   const fullResolve = step.timeoutMs ?? ctx.opts.resolveWaitMs;
   const fullBlank = step.timeoutMs ?? Math.min(FIELD_WAIT_MS, ctx.opts.settleTimeoutMs);
 
   try {
     const waitMs = fieldWait(missing.get(step), ctx, fullResolve);
     const started = Date.now();
-    const found = await resolveTarget(ctx, step, ctx.item, selectors, {
+    const found = await resolveTarget(ctx, step, root, selectors, {
       what: `field "${step.key}"`,
       // locator.count() does not auto-wait (see candidates.js); poll against the same
       // shared deadline every other resolution in this file uses.
@@ -1248,7 +1266,7 @@ async function runRepeat(step, ctx) {
     let failed = false;
     let listFailed = false;
     try {
-      await runSteps(step.body, iterCtx);
+      await withPageRow(step.body, iterCtx, (rowCtx) => runSteps(step.body, rowCtx));
     } catch (err) {
       if (isFatal(err)) throw err;
       failed = true;
@@ -1437,6 +1455,10 @@ async function readCopiedRow(steps, row, iterCtx) {
       await runAssert(step, ctx);
       continue;
     }
+    if (isOfPage(step)) {
+      await runExtract(step, ctx);
+      continue;
+    }
     const selectors = selectorsOf(step);
     const cell = readCell(row.cells[field++], selectors);
     ctx.record[step.key] = cell ? cell.text : null;
@@ -1474,7 +1496,7 @@ const readsOnly = (steps) => !!steps?.some((step) => step.kind === 'extract')
   && steps.every((step) => (step.kind === 'extract' || isValueCheck(step)) && !step.waitFor && !step.pauseMs);
 
 // Does this step look at the current row?
-const needsRow = (step) => step.kind === 'extract' || step.kind === 'foreach'
+const needsRow = (step) => (step.kind === 'extract' && !isOfPage(step)) || step.kind === 'foreach'
   || (step.scope === 'item' && step.check?.type !== 'field')
   || !!step.condition?.relativeSelectors;
 
@@ -1516,7 +1538,9 @@ async function runForeach(step, ctx) {
     return resolveTarget(subCtx, step, parent.locator, step.itemSelectors, { what: 'foreach items', ...shared });
   };
 
-  const fieldSteps = inlineBranches(step.body).filter((s) => s.kind === 'extract');
+  const bodySteps = inlineBranches(step.body).filter((s) => s.kind === 'extract');
+  // Only a value inside the item comes out of the copy of the list.
+  const fieldSteps = bodySteps.filter((s) => !isOfPage(s));
 
   // candidates.resolve() returns as soon as a candidate matches ANYTHING non-zero - the
   // right behavior for "has this list shell appeared yet", but wrong for a list that is
@@ -1576,7 +1600,7 @@ async function runForeach(step, ctx) {
   // the fields that never got reached simply stay null instead of the row missing keys
   // other rows have. `null` when there are no extract steps at all in this body: nothing
   // to accumulate, so no row is pushed per iteration below.
-  const fieldKeys = [...new Set(fieldSteps.map((s) => s.key))];
+  const fieldKeys = [...new Set(bodySteps.map((s) => s.key))];
   const hasFields = fieldKeys.length > 0;
   // Fields only an if branch of this body extracts: a row may legitimately never try them.
   const always = new Set((step.body || []).filter((s) => s.kind === 'extract').map((s) => s.key));
@@ -1695,6 +1719,24 @@ async function runForeach(step, ctx) {
   }
 
   progress?.set(step, record);
+}
+
+// Values of a page taken outside any "For each item": one row of their own for a page, or
+// for each round of the repeat that turns pages.
+async function withPageRow(steps, ctx, run) {
+  const extracts = inlineBranches(steps).filter((s) => s.kind === 'extract');
+  if (!extracts.length) return run(ctx);
+  const keys = [...new Set(extracts.map((s) => s.key))];
+  const always = new Set((steps || []).filter((s) => s.kind === 'extract').map((s) => s.key));
+  const rowCtx = {
+    ...ctx, fieldState: { missing: new Map(), blank: new Map() }, acted: { value: false }, applied: new Set(),
+  };
+  prepareRow(rowCtx, keys);
+  try {
+    return await run(rowCtx);
+  } finally {
+    emitRow(ctx, rowCtx, keys.filter((key) => !always.has(key)));
+  }
 }
 
 function warnAboutRedaction(stats, secrets) {
@@ -1963,7 +2005,7 @@ async function runFlow(flow, options = {}) {
     }
     const ctx = { page, item: null, stats, opts, activity, events, path: '' };
     try {
-      await withinRunLimit(ctx, runSteps(flow.steps, ctx));
+      await withinRunLimit(ctx, withPageRow(flow.steps, ctx, (rowCtx) => runSteps(flow.steps, rowCtx)));
       // One that arrived after its handler had returned.
       await opts.strayTrap.check();
     } catch (err) {

@@ -280,7 +280,15 @@ function validateSteps(steps, { path: pathPrefix, insideForeach, ifDepth = 0 }, 
 
     if (step.kind === 'extract') {
       if (!step.key) errors.push(`${stepPath}: extract step is missing "key"`);
-      if (!insideForeach) warnings.push(`${stepPath}: extract step "${step.key}" is not inside a foreach - it will always write null at replay time`);
+      if (step.scope === 'page' || step.scope === 'detail') {
+        // A value of a page: read from the page, with or without a list.
+        if (!isNonEmptyArray(step.selectors)) errors.push(`${stepPath}: extract step with scope "${step.scope}" needs a non-empty "selectors" array`);
+        if (step.scope === 'detail' && !insideForeach) {
+          errors.push(`${stepPath}: extract step with scope "detail" only works inside a foreach (it reads the item's own page)`);
+        }
+      } else if (!insideForeach) {
+        warnings.push(`${stepPath}: extract step "${step.key}" is not inside a foreach - it will always write null at replay time (give it "scope": "page" and "selectors" to read a value from the page)`);
+      }
       if (step.relativeSelectors !== undefined && !isNonEmptyArray(step.relativeSelectors)) {
         errors.push(`${stepPath}: extract step's relativeSelectors, when present, must be a non-empty array`);
       }

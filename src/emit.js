@@ -160,9 +160,11 @@ function emitSteps(steps, indent, itemVar, depth = 0) {
     }
 
     if (step.kind === 'extract') {
-      const list = step.relativeSelectors;
+      const ofPage = step.scope === 'page' || step.scope === 'detail';
+      const list = ofPage ? step.selectors : step.relativeSelectors;
       const primary = list?.[0];
-      const target = primary === '' ? itemVar : `${itemVar}.locator(${q(primary)})`;
+      const pageVar = step.scope === 'detail' ? 'detailPage' : 'page';
+      const target = ofPage ? `${pageVar}.locator(${q(primary)})` : primary === '' ? itemVar : `${itemVar}.locator(${q(primary)})`;
       lines.push(`${pad}row[${q(step.key)}] = await ${target}.first().innerText().then((t) => t.trim()).catch(() => null);`);
       if (list && list.length > 1) {
         lines.push(`${pad}// fallback selectors: ${list.slice(1).map(q).join(', ')}`);

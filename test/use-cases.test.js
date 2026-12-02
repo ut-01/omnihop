@@ -40,8 +40,7 @@ const PAGES = {
   '/shadow': page('<div id="host"></div>', `host.attachShadow({mode:'open'}).innerHTML='<ul id="t">${items(0, 6)}</ul>'`),
   '/nested': page(`<ul id="t">${range(0, 3).map((g) => `<li class="g"><h3>G${g}</h3><ol>${items(g * 2, g * 2 + 2).replace(/<li>/g, '<li class="x">')}</ol></li>`).join('')}</ul>`),
   '/forms': page('<table><tbody id="t"><tr><td><input class="n" value="P0"></td><td><select class="p"><option selected>0</option></select></td></tr></tbody></table>'),
-  '/detail': page(`<ul id="t">${range(0, 3).map((i) => `<li><a class="n" href="/d?i=${i}">P${i}</a></li>`).join('')}</ul>`),
-  '/d': page('<h1 id="price">42</h1><button id="buy">Check stock</button>'),
+  '/detail': page(`<h1 id="shop">Acme</h1><ul id="t">${range(0, 3).map((i) => `<li><a class="n" href="/d?i=${i}">P${i}</a></li>`).join('')}</ul>`),
   '/frame': page('<iframe src="/table"></iframe>'),
   '/sale': page(`<ul id="t">${range(0, 4).map((i) => `<li><b class="n">P${i}</b> <i class="p">${i}</i>${i % 2 ? '<s>sale</s>' : ''}<button>Flag</button></li>`).join('')}</ul>`),
 };
@@ -59,6 +58,11 @@ test.before(async () => {
       return;
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    if (route === '/d') {
+      const who = new URL(request.url, 'http://x').searchParams.get('i');
+      response.end(page(`<h1 id="price">42</h1><h2 id="who">Item ${who}</h2><button id="buy">Check stock</button>`));
+      return;
+    }
     response.end(PAGES[route] || '');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -138,6 +142,39 @@ test('extract: visit each item\'s own page and come back', async () => {
   assert.deepStrictEqual(column(stats), names(3));
 });
 
+const ofPage = (key, selector, scope = 'page') => ({ kind: 'extract', key, scope, selectors: [selector] });
+const OPEN_ITEM = [inItem('a', { opensDetail: true })];
+const BACK = { kind: 'action', scope: 'page', selectors: [], action: { name: 'goBack' }, returnsToList: true };
+
+test('extract: a value from each item\'s own page', async () => {
+  const stats = await run('/detail', [each([field('name', '.n'), ...OPEN_ITEM, ofPage('who', '#who', 'detail'), ofPage('price', '#price', 'detail'), BACK])]);
+  assert.deepStrictEqual(stats.records, names(3).map((name, i) => ({ name, who: `Item ${i}`, price: '42' })));
+});
+
+test('extract: a value of the page on every row', async () => {
+  const stats = await run('/detail', [each([field('name', '.n'), ofPage('shop', '#shop')])]);
+  assert.deepStrictEqual(stats.records, names(3).map((name) => ({ name, shop: 'Acme' })));
+});
+
+test('extract: a page with no list, one row', async () => {
+  const stats = await run('/d?i=7', [ofPage('who', '#who'), ofPage('price', '#price')]);
+  assert.deepStrictEqual(stats.records, [{ who: 'Item 7', price: '42' }]);
+});
+
+test('extract: a value of each page of a paged flow, one row per page', async () => {
+  const stats = await run('/next', [pages('#next', [each(), ofPage('label', '#next')])]);
+  const own = stats.records.filter((row) => 'label' in row);
+  assert.strictEqual(own.length, stats.repeatIterations);
+  assert.ok(own.every((row) => row.label === 'Next'));
+  assert.strictEqual(stats.records.length - own.length, 15);
+});
+
+test('extract: a value from the item\'s own page that was not opened is empty and warned', async () => {
+  const stats = await run('/detail', [each([field('name', '.n'), ofPage('who', '#who', 'detail')])]);
+  assert.deepStrictEqual(stats.records.map((row) => row.who), [null, null, null]);
+  assert.ok(stats.warnings.some((w) => w.type === 'extract-unresolved'));
+});
+
 // validating ----------------------------------------------------------------------
 const check = (extra) => ({ kind: 'assert', scope: 'item', ...extra });
 
@@ -177,8 +214,6 @@ test('call: for each item, only where something is on it', async () => {
 });
 
 // known gaps ------------------------------------------------------------------------
-test.todo('extract: fields from an item\'s own page (fields are read only from the list item)');
-test.todo('extract: fields from a page that has no list (a field needs "For each item")');
 test.todo('extract: a list inside an embedded frame (picking and reading inside iframes)');
 test.todo('act: uploading a file');
 test.todo('extract: rows added only by a timer need a Wait set by hand');

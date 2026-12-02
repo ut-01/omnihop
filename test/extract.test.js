@@ -396,3 +396,71 @@ test('a driven recording that tags two fields replays into a CSV with matching c
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- values of a page: the item's own page, every row, a page with no list -------
+
+const record = (siteId, url, drive) => recordSite({
+  siteId, url, headless: true, viewport: { width: 1280, height: 900 },
+  userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'playright-extract-test-')), drive,
+});
+const clickMiddle = async (page, locator) => {
+  const box = await locator.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+};
+async function pickValue(page, name, locator) {
+  await page.getByRole('button', { name: 'playright:field:add' }).click();
+  await page.getByPlaceholder('Field name').fill(name);
+  await page.getByRole('button', { name: `playright:field:pick:${name}` }).click();
+  await clickMiddle(page, locator);
+}
+async function pickCards(page) {
+  await page.getByRole('button', { name: 'playright:F:arm' }).click();
+  const list = await page.locator('#results').boundingBox();
+  await page.mouse.click(list.x + 6, list.y + 6);
+  await clickMiddle(page, page.locator('#results li.card').first());
+}
+
+test('a driven recording takes a value from the page outside any list as one row', async () => {
+  const { flow, warnings } = await record(`${SITE_ID}_page`, fixture('paged', 'page1.html'), async (page) => {
+    await pickValue(page, 'Heading', page.locator('h1'));
+  });
+  assert.deepStrictEqual(flow.steps.map((s) => [s.kind, s.key, s.scope]), [['extract', 'Heading', 'page']]);
+  assert.deepStrictEqual(warnings.filter((w) => w.type === 'field-outside-foreach'), []);
+  const { ok, stats, reasons } = await verifyFlow(flow, { headless: true, ...FAST });
+  assert.ok(ok, reasons.join('; '));
+  assert.deepStrictEqual(stats.records, [{ Heading: 'Open roles' }]);
+});
+
+test('a driven recording adds a value of the page to every row of a list', async () => {
+  const { flow } = await record(`${SITE_ID}_rows`, fixture('paged', 'page1.html'), async (page) => {
+    await pickCards(page);
+    await pickValue(page, 'Title', page.locator('#results li.card').first().locator('a.card-link'));
+    await pickValue(page, 'Heading', page.locator('h1'));
+    await page.getByRole('button', { name: 'playright:F:close' }).click();
+  });
+  const foreach = flow.steps.find((s) => s.kind === 'foreach');
+  assert.deepStrictEqual(foreach.body.map((s) => [s.key, s.scope]), [['Title', undefined], ['Heading', 'page']]);
+  const { ok, stats, reasons } = await verifyFlow(flow, { headless: true, ...FAST });
+  assert.ok(ok, reasons.join('; '));
+  assert.strictEqual(stats.records.length, 5);
+  assert.ok(stats.records.every((row) => row.Heading === 'Open roles'));
+});
+
+test('a driven recording takes a value from each item\'s own page', async () => {
+  const { flow } = await record(`${SITE_ID}_detail`, fixture('paged', 'page1.html'), async (page) => {
+    await pickCards(page);
+    await pickValue(page, 'Title', page.locator('#results li.card').first().locator('a.card-link'));
+    await page.locator('#results li.card').first().locator('a.card-link').click();
+    await pickValue(page, 'Job', page.locator('#job-title'));
+    await page.getByRole('button', { name: 'Back to results' }).click();
+    await page.getByRole('button', { name: 'playright:F:close' }).click();
+  });
+  const foreach = flow.steps.find((s) => s.kind === 'foreach');
+  assert.deepStrictEqual(foreach.body.map((s) => [s.kind, s.key ?? s.action.name, s.scope]), [
+    ['extract', 'Title', undefined], ['action', 'click', 'item'], ['extract', 'Job', 'detail'], ['action', 'click', 'detail'],
+  ]);
+  assert.strictEqual(foreach.body[3].returnsToList, true);
+  const { ok, stats, reasons } = await verifyFlow(flow, { headless: true, ...FAST });
+  assert.ok(ok, reasons.join('; '));
+  assert.deepStrictEqual(stats.records.map((row) => row.Job), ['p1-1', 'p1-2', 'p1-3', 'p1-4', 'p1-5'].map((id) => `Job detail: ${id}`));
+});

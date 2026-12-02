@@ -48,7 +48,10 @@ function splitOverlayEvents(events) {
 function splitFieldEvents(events) {
   return events
     .filter((event) => event.type === 'field' && !event.armed && !event.cancelled)
-    .map((event) => ({ key: event.key || null, rel: event.rel || [], tag: event.tag || null, text: event.text || null }));
+    .map((event) => ({
+      key: event.key || null, rel: event.rel || [], tag: event.tag || null, text: event.text || null,
+      ...(event.inItem === false && { inItem: false, selectors: event.selectors || [] }),
+    }));
 }
 
 // Assert picks (the "A" sigil) resolve to one outcome in one instant too, the same
@@ -460,12 +463,26 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
 
       if (marker.kind === 'field' && marker.phase === 'pick') {
         const open = top();
-        // A field selector has nothing to be relative to outside a foreach body - the
-        // in-page toolbar already hides the field buttons unless one is open, but a
-        // hand-edited action log or a race during recording could still get here.
         const outside = open.kind !== 'foreach';
-        const pick = outside && !fieldPicks.byId ? {} : fieldPicks.next();
+        const pick = fieldPicks.next();
         if (pick.cancelled && !pick.payload) continue;
+        const { payload } = pick;
+        // A value of the page itself (a detail page, a single page, a header): read from
+        // the page, not relative to an item. Inside "For each item" it is added to every
+        // row; outside it makes one row of its own.
+        if (payload?.inItem === false) {
+          if (!(payload.selectors || []).length) {
+            warnings.push({ type: 'field-unaddressable', message: `field "${marker.label}" cannot be found reliably; skipped` });
+            continue;
+          }
+          const step = { kind: 'extract', key: payload.key || marker.label, scope: 'page', selectors: payload.selectors };
+          // So markDetailSteps can tell a value on the item's own page from one on the list.
+          if (!outside) Object.assign(step, { __url: entry.url, __tab: entry.tab });
+          open.body.push(step);
+          continue;
+        }
+        // A value inside an item has nothing to be relative to outside a foreach body: a
+        // hand-edited action log or a race during recording could get here.
         if (outside) {
           warnings.push({
             type: 'field-outside-foreach',
@@ -473,7 +490,6 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
           });
           continue;
         }
-        const { payload } = pick;
         if (!payload) {
           warnings.push({
             type: 'field-without-pick',
