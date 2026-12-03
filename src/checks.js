@@ -5,20 +5,43 @@ const OPS_WITHOUT_VALUE = ['not-empty', 'number'];
 const COMPARE = {
   gt: (a, b) => a > b, gte: (a, b) => a >= b, lt: (a, b) => a < b, lte: (a, b) => a <= b,
 };
-// A pattern is run against page text: bounded, so a bad pattern cannot stall a run.
+// A pattern is run against page text. A pattern that backtracks without end would stall the
+// whole process (no timer fires meanwhile), so it runs under a time limit in its own context.
 const MATCHED_CHARS = 2000;
+const MATCH_LIMIT_MS = 100;
+const vm = require('node:vm');
 
-// The number a value shows: "₹ 1,234.50", "-3%", "$12". null for anything with words in
-// it. Commas group digits and a point marks decimals.
+// true / false, or null when the pattern ran out of time.
+function matchesInTime(pattern, text) {
+  try {
+    return vm.runInNewContext('new RegExp(pattern, "u").test(text)', { pattern, text }, { timeout: MATCH_LIMIT_MS });
+  } catch (err) {
+    if (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return null;
+    throw err;
+  }
+}
+
+// The number a value shows: "₹ 1,234.50", "-3%", "$12", "12,5". null for anything with words
+// in it. Separators: when both appear, the last one is the decimal mark ("1.234,50" and
+// "1,234.50" are both read right). A lone comma is a decimal mark when 1-2 digits follow it
+// ("12,5"), and groups thousands when exactly 3 follow ("1,234").
 function numberIn(text) {
-  const plain = String(text).replace(/[\s,\u00a0]/g, '').replace(/^([-+−]?)\p{Sc}/u, '$1').replace(/(\p{Sc}|%)$/u, '')
+  const plain = String(text).replace(/[\s\u00a0]/g, '').replace(/^([-+−]?)\p{Sc}/u, '$1').replace(/(\p{Sc}|%)$/u, '')
     .replace(/^\p{Sc}/u, '').replace('−', '-');
-  return /^[-+]?(\d+(\.\d+)?|\.\d+)$/.test(plain) ? Number(plain) : null;
+  let digits = plain;
+  if (plain.includes(',')) {
+    if (plain.includes('.')) {
+      digits = plain.lastIndexOf('.') > plain.lastIndexOf(',') ? plain.replace(/,/g, '') : plain.replace(/\./g, '').replace(',', '.');
+    } else if (/^[-+]?\d{1,3}(,\d{3})+$/.test(plain)) digits = plain.replace(/,/g, '');
+    else if (/^[-+]?\d+,\d{1,2}$/.test(plain)) digits = plain.replace(',', '.');
+    else return null;
+  }
+  return /^[-+]?(\d+(\.\d+)?|\.\d+)$/.test(digits) ? Number(digits) : null;
 }
 
 // Why the field fails the check, or null when it passes.
 function fieldProblem({ field, op, value }, record) {
-  const actual = record?.[field];
+  const actual = record && Object.hasOwn(record, field) ? record[field] : undefined;
   const named = `field "${field}"`;
   if (actual === undefined) return `${named} has not been read for this item`;
   const text = actual === null ? '' : String(actual);
@@ -27,8 +50,9 @@ function fieldProblem({ field, op, value }, record) {
   if (op === 'eq') return text === String(value) ? null : `${named} should be ${JSON.stringify(String(value))}, ${got}`;
   if (op === 'contains') return text.includes(String(value)) ? null : `${named} should contain ${JSON.stringify(String(value))}, ${got}`;
   if (op === 'matches') {
-    return new RegExp(String(value), 'u').test(text.slice(0, MATCHED_CHARS)) ? null
-      : `${named} should match /${value}/, ${got}`;
+    const matched = matchesInTime(String(value), text.slice(0, MATCHED_CHARS));
+    if (matched === null) return `${named}: the pattern /${value}/ took longer than ${MATCH_LIMIT_MS} ms to test (too much backtracking); write it more simply`;
+    return matched ? null : `${named} should match /${value}/, ${got}`;
   }
   const number = numberIn(text);
   if (number === null) return `${named} should be a number, ${got}`;

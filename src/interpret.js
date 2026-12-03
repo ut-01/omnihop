@@ -1087,16 +1087,18 @@ async function runWait(step, ctx) {
 
 // Scrolls the page, or an element into view, then waits for what that brings.
 async function runScroll(step, ctx) {
-  const mark = await waits.markActivity(ctx.activity, ctx.page);
+  // On the item's own page when the step was recorded there.
+  const page = pageAfter(step, ctx);
+  const mark = await waits.markActivity(ctx.activity, page);
   if (step.to === 'element') {
-    const { locator } = await resolveTarget(ctx, step, ctx.page, step.selectors, { what: 'scroll target' });
+    const { locator } = await resolveTarget(ctx, step, page, step.selectors, { what: 'scroll target', requireVisible: true, preferUnique: true });
     await locator.first().evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   } else {
-    await ctx.page.evaluate((top) => window.scrollTo({
+    await page.evaluate((top) => window.scrollTo({
       top: top ? 0 : document.documentElement.scrollHeight, behavior: 'instant',
     }), step.to === 'top');
   }
-  await settleAfterAction(ctx, ctx.page, mark, 'scroll');
+  await settleAfterAction(ctx, page, mark, 'scroll');
   ctx.stats.steps.push({ path: ctx.path, kind: 'scroll', status: 'ok' });
 }
 
@@ -1519,17 +1521,10 @@ async function runForeach(step, ctx) {
   // candidates, and no fallback report for whatever happens to match in that instant.
   const resolveItems = async (subCtx, { polling = false } = {}) => {
     const shared = polling ? { waitMs: 0, onFallback: undefined } : {};
-    // A list inside a list: looked for within the enclosing item first, so that each
-    // item gives its own entries and not the first item's again.
-    let root = ctx.page;
-    if (ctx.item) {
-      for (const selector of step.parentSelectors) {
-        if (await candidates.scopedLocator(ctx.item, selector).count().catch(() => 0)) {
-          root = ctx.item;
-          break;
-        }
-      }
-    }
+    // A list inside a list belongs to the enclosing item and is looked for only there, with
+    // the usual wait: falling back to the whole page would give an item whose list is late
+    // (or missing) another item's entries. Its parent selectors are relative to the item.
+    const root = ctx.item || ctx.page;
     const parent = await resolveTarget(subCtx, step, root, step.parentSelectors, {
       what: 'foreach parent',
       requireUnique: true,

@@ -39,6 +39,7 @@ const PAGES = {
   '/hover': page('<style>#m button{display:none}#m:hover button{display:block}</style><div id="m">Menu<button id="go">Show</button></div><ul id="t"></ul>', `${FEED}go.onclick=()=>t.innerHTML=[0,1].map(row).join('')`),
   '/shadow': page('<div id="host"></div>', `host.attachShadow({mode:'open'}).innerHTML='<ul id="t">${items(0, 6)}</ul>'`),
   '/nested': page(`<ul id="t">${range(0, 3).map((g) => `<li class="g"><h3>G${g}</h3><ol>${items(g * 2, g * 2 + 2).replace(/<li>/g, '<li class="x">')}</ol></li>`).join('')}</ul>`),
+  '/lateinner': page(`<ul id="t"><li class="g"><h3>G0</h3><ol><li class="x"><b class="n">a1</b></li></ol></li><li class="g"><h3>G1</h3></li></ul>`, "setTimeout(()=>document.querySelectorAll('li.g')[1].insertAdjacentHTML('beforeend','<ol><li class=\"x\"><b class=\"n\">b1</b></li></ol>'),700)"),
   '/forms': page('<table><tbody id="t"><tr><td><input class="n" value="P0"></td><td><select class="p"><option selected>0</option></select></td></tr></tbody></table>'),
   '/detail': page(`<h1 id="shop">Acme</h1><ul id="t">${range(0, 3).map((i) => `<li><a class="n" href="/d?i=${i}">P${i}</a></li>`).join('')}</ul>`),
   '/frame': page('<iframe src="/table"></iframe>'),
@@ -116,6 +117,10 @@ gets('extract: after a confirm box', '/confirm', [click('#go', { dialogs: [{ acc
 gets('extract: after a hover menu', '/hover', [click('#go'), each()], names(2));
 gets('extract: inside web components (shadow DOM)', '/shadow', [each()], names(6));
 gets('extract: lists inside lists', '/nested', [each([each([field('name', '.n')], '.x', 'ol')], '.g')], names(6));
+test('extract: a list inside an item that shows up late is that item\'s own', async () => {
+  const stats = await run('/lateinner', [each([each([field('name', '.n')], '.x', 'ol')], '.g')]);
+  assert.deepStrictEqual(column(stats), ['a1', 'b1']);
+});
 gets('extract: values of boxes and dropdowns', '/forms', [each(BOTH, 'tr')], ['P0']);
 
 test('extract: behind a sign-in, with the password from the environment', async () => {

@@ -266,22 +266,36 @@ function markDetailSteps(block, listUrl, urlAfterBlock, warnings) {
     return;
   }
 
-  const opener = body[firstDetail - 1];
+  // The click that left the list: the last action before the first step on the other page
+  // (a wait or a value in between is not what opened it).
+  let openerAt = firstDetail - 1;
+  while (openerAt >= 0 && body[openerAt].kind !== 'action') openerAt -= 1;
+  if (openerAt < 0) {
+    for (const step of body) forgetOrigin(step);
+    return;
+  }
+  const opener = body[openerAt];
   opener.opensDetail = true;
 
-  let lastDetail = firstDetail;
+  let lastDetail = -1;
   for (let i = firstDetail; i < body.length; i += 1) {
     if (body[i].__url === listUrl) break;
-    body[i].scope = 'detail';
-    delete body[i].relativeSelectors;
-    lastDetail = i;
+    // Pacing steps, function calls and checks on a saved value have no page of their own.
+    const ownPage = body[i].kind !== 'wait' && body[i].kind !== 'call'
+      && !(body[i].kind === 'assert' && body[i].check?.type === 'field');
+    if (ownPage) {
+      body[i].scope = 'detail';
+      delete body[i].relativeSelectors;
+    }
+    // What leaves the page is an action.
+    if (body[i].kind === 'action') lastDetail = i;
   }
 
   // If the recording came back to the list, the last detail step is what did it - unless
   // the item had its own tab, which was closed or left rather than clicked away from: that
   // step is real work, and replay closes the tab after each item anyway.
   if (urlAfterBlock === listUrl) {
-    if (body[lastDetail].__tab === opener.__tab) body[lastDetail].returnsToList = true;
+    if (lastDetail >= 0 && body[lastDetail].__tab === opener.__tab) body[lastDetail].returnsToList = true;
   } else {
     warnings.push({
       type: 'foreach-does-not-return',
@@ -381,6 +395,8 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
   const rootSteps = [];
   const stack = [{ kind: 'root', body: rootSteps }];
   const top = () => stack[stack.length - 1];
+  // Where a step was recorded, for markDetailSteps: inside a foreach, every step says which page.
+  const placed = (step, entry) => (top().kind === 'foreach' ? Object.assign(step, { __url: entry.url, __tab: entry.tab }) : step);
   let detectedStartUrl = startUrl || null;
   let sawNavigation = false;
   // Replay stays on one page: a click that led to a new tab opens that address in place,
@@ -556,7 +572,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         } else if (needsElement) step.selectors = payload.selectors;
         if (payload.onFail === 'warn' || (payload.onFail === 'skip' && list)) step.onFail = payload.onFail;
         if (payload.call) step.call = payload.call;
-        top().body.push(step);
+        top().body.push(placed(step, entry));
         continue;
       }
 
@@ -564,7 +580,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         const pick = waitPicks.next();
         const { payload } = pick;
         if (payload?.state === 'pause') {
-          top().body.push({ kind: 'wait', ms: payload.ms });
+          top().body.push(placed({ kind: 'wait', ms: payload.ms }, entry));
         } else if (payload?.state === 'count') {
           // Inside "For each item" it is about that list, otherwise about the next one.
           const list = stack.findLast((block) => block.kind === 'foreach');
@@ -578,7 +594,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         const { payload } = callPicks.next();
         if (payload?.handler) {
           const inItem = stack.some((block) => block.kind === 'foreach');
-          top().body.push({ kind: 'call', scope: inItem ? 'item' : 'page', handler: payload.handler });
+          top().body.push(placed({ kind: 'call', scope: inItem ? 'item' : 'page', handler: payload.handler }, entry));
         }
         continue;
       }
@@ -591,7 +607,7 @@ function buildFlow({ siteId, startUrl, actionLog, overlayEvents }) {
         }
         const step = { kind: 'scroll', to: payload.to };
         if (payload.to === 'element') step.selectors = payload.selectors;
-        top().body.push(step);
+        top().body.push(placed(step, entry));
         continue;
       }
 

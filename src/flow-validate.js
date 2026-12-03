@@ -42,7 +42,7 @@ const STEP_KEYS = {
   if: ['scope', 'condition', 'then', 'else', 'expect'],
   call: ['scope', 'handler', 'args'],
   wait: ['ms'],
-  scroll: ['to', 'selectors'],
+  scroll: ['to', 'selectors', 'scope'],
 };
 
 // Levenshtein distance, ignoring case.
@@ -176,8 +176,8 @@ function validateStepKeys(step, stepPath, errors) {
       errors.push(...fieldCheckErrors(step.check).map((problem) => `${stepPath}: field check ${problem}`));
     }
   }
-  if (step.kind === 'wait' && !(Number.isFinite(step.ms) && step.ms > 0)) {
-    errors.push(`${stepPath}: wait needs "ms", a number of milliseconds above 0`);
+  if (step.kind === 'wait' && !(Number.isFinite(step.ms) && step.ms > 0 && step.ms <= 600000)) {
+    errors.push(`${stepPath}: wait needs "ms", a number of milliseconds above 0 and at most 600000`);
   }
   if (step.kind === 'scroll' && !SCROLL_TARGETS.includes(step.to)) {
     errors.push(`${stepPath}: scroll needs "to": ${SCROLL_TARGETS.join(', ')}`);

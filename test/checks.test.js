@@ -185,3 +185,47 @@ test('a value check recorded outside For each item is left out with a warning', 
   assert.deepStrictEqual(flow.steps, []);
   assert.deepStrictEqual(warnings.map((w) => w.type), ['check-outside-foreach']);
 });
+
+test('numbers: a comma is a decimal mark before 1-2 digits and groups thousands before 3', () => {
+  const read = ['12,5', '€ 12,99', '1.234,50', '1,234.50', '1,234', '1,234,567'].map(numberIn);
+  assert.deepStrictEqual(read, [12.5, 12.99, 1234.5, 1234.5, 1234, 1234567]);
+  assert.strictEqual(numberIn('1,2,3'), null);
+  assert.strictEqual(fieldProblem({ field: 'p', op: 'lt', value: '100' }, { p: '99,5' }), null);
+  assert.ok(fieldProblem({ field: 'p', op: 'gt', value: '20' }, { p: '2,5' }));
+});
+
+test('a pattern that backtracks without end fails the check quickly instead of stalling the run', () => {
+  const started = Date.now();
+  const problem = fieldProblem({ field: 'p', op: 'matches', value: '^(a+)+$' }, { p: `${'a'.repeat(40)}!` });
+  assert.match(problem, /too much backtracking/);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('a check names only fields this item has, never inherited ones', () => {
+  assert.match(fieldProblem({ field: 'constructor', op: 'not-empty' }, {}), /has not been read/);
+});
+
+test('steps pressed on an item\'s own page do not take the item click\'s place or get a page of their own', () => {
+  const P = 'playright:';
+  const click = (name, url) => ({ action: { name: 'click', selector: `internal:role=button[name="${name}"i]`, clickCount: 1 }, url, tab: 't1' });
+  const [L, D] = ['https://x.test/list', 'https://x.test/d/1'];
+  const actionLog = [
+    click(`${P}F:arm`, L), click('Card A', L), click(`${P}wait:pick`, D), click('Apply', D),
+    click(`${P}scroll:pick`, D), click(`${P}F:close`, D),
+  ].map((entry, seq) => ({ seq, ...entry }));
+  const { flow } = buildFlow({
+    siteId: 's', startUrl: L, url: L, actionLog,
+    overlayEvents: [
+      { type: 'F', phase: 'scope', parents: ['#r'], items: ['li.card'], count: 3 },
+      { type: 'F', phase: 'bodyEvent', n: 0, inItem: true, text: 'Card A', rel: [''] },
+      { type: 'F', phase: 'bodyEvent', n: 1, inItem: false, text: 'Apply', rel: null },
+      { type: 'wait', state: 'pause', ms: 2000 },
+      { type: 'scroll', to: 'bottom' },
+    ],
+  });
+  const body = flow.steps[0].body;
+  assert.deepStrictEqual(body.map((s) => [s.kind, s.opensDetail, s.scope]), [
+    ['action', true, 'item'], ['wait', undefined, undefined], ['action', undefined, 'detail'], ['scroll', undefined, 'detail'],
+  ]);
+  assert.deepStrictEqual(validateFlow(flow).errors, []);
+});

@@ -257,7 +257,8 @@ Seven step kinds, nestable:
   "body": [ ... ] }
 
 { "kind": "foreach",
-  "parentSelectors": ["..."],        // must resolve to exactly one container
+  "parentSelectors": ["..."],        // must resolve to exactly one container; in a foreach inside
+                                     // another foreach's entry it is looked for inside that entry only
   "itemSelectors": ["..."],          // ranked; candidates are verified by counting at record time
   "expectedCount": 20,               // what was seen while recording; a mismatch warns
   "statedCount": "ignore",           // optional: do not hold the list to a "1-20 of 90" on the page
@@ -571,8 +572,11 @@ value instead, and needs no element:
 ```
 
 `op` is `not-empty`, `number`, `gt`, `gte`, `lt`, `lte`, `eq`, `contains` or `matches` (a
-pattern, tried on the first 2000 characters). Numbers may carry commas, a currency sign or
-`%`, with a point for decimals; text with words in it is not a number.
+pattern, tried on the first 2000 characters, and given up on after 100 ms: a pattern that
+takes longer fails the check). Numbers may carry a currency sign or `%`. When both `.` and
+`,` appear the last one is the decimal mark (`1.234,50` and `1,234.50` are both 1234.5); a
+lone comma is a decimal mark before 1-2 digits (`12,5`) and groups thousands before exactly 3
+(`1,234`). Text with words in it is not a number.
 
 `onFail` applies to any `assert` (`skip` only inside a `foreach`). A `warn` or `skip` leaves
 the run passing; each is listed as a `check-failed` or `row-skipped` warning. A function

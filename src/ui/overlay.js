@@ -902,6 +902,9 @@ function installOverlay(config, html, css) {
   // button's marker is `ui:F:cancel`, so pressing it again opens nothing.
   let fState = 'idle';
   let fItem = null;
+  // The address the item was picked at: an item gone from a page still at that address was
+  // replaced by the site, whereas one gone after a navigation is simply on another page.
+  let fItemHref = null;
   // Every item of the picked list, as it is now: what a field pick is checked against.
   let fItems = () => [];
   let bodySeq = 0;
@@ -986,6 +989,7 @@ function installOverlay(config, html, css) {
       }
 
       fItem = chosen.level;
+      fItemHref = location.href;
       const itemSelector = chosen.cands[0].selector;
       fItems = () => (parentEl.isConnected ? Array.from(parentEl.querySelectorAll(itemSelector)) : [fItem]);
       fState = 'body';
@@ -1230,6 +1234,14 @@ function installOverlay(config, html, css) {
   const inCurrentItem = (el) => !!(fState === 'body' && fItem && fItem.isConnected && (el === fItem || fItem.contains(el)));
 
   function onFieldPick(el) {
+    // The site re-drew the list under the picked item: a value clicked now cannot be placed in
+    // it, and must not quietly become a value of the whole page.
+    if (fState === 'body' && fItem && !fItem.isConnected && location.href === fItemHref) {
+      abandonPick({ quiet: true });
+      say('The list was redrawn by the site, so the item picked earlier is gone. Finish "For each item" and pick the list again.', 'bad');
+      fieldArmedKey = null;
+      return;
+    }
     if (!inCurrentItem(el)) {
       const parents = parentCandidates(el);
       if (!parents.length) {
@@ -1262,6 +1274,8 @@ function installOverlay(config, html, css) {
   }
 
   fieldAddBtn.addEventListener('click', () => {
+    // A list or item still being picked is not given up for a field.
+    if (pickingItem()) { say(FINISH_ITEM_FIRST, 'warn'); return; }
     abandonPick({ quiet: true });
     fieldCustomWrap.hidden = false;
     fieldInput.value = '';
